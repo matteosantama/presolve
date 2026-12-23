@@ -236,8 +236,8 @@ retaining a transformed row. All these rules respect `substitution_fill`, reject
 nonfinite arithmetic, and forbid a net increase in Hessian nonzeros unless
 `allow_hessian_growth` is enabled. `substitution_fill = usize::MAX` removes the
 allocation cap; it does not by itself allow net Hessian growth.
-Sources: [substitution.rs](src/rules/substitution.rs),
-[model.rs](src/model/mod.rs), [objective.rs](src/model/objective.rs).
+See the [substitution rules](src/rules/substitution.rs),
+[constraint updates](src/model/substitution.rs), and [objective updates](src/model/objective.rs).
 
 **Singleton columns — `singleton_columns`.** Consider a variable appearing in
 exactly one row of the shared constraint matrix, where that row is linear and

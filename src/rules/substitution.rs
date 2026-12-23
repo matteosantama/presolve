@@ -3,32 +3,39 @@
 //! Substitute singleton columns and doubleton or short equalities.
 //! Shared model mutations account for Hessian fill and gradient recovery.
 
-use crate::result::RuleId;
+use super::pivot::{Pivot, stable_pivot};
 use crate::{
-    model::{Model, RowDomain},
+    model::{Model, RowDomain, SubstitutionFailure},
     problem::Bounds,
+    result::{EqualityStats, RuleId},
+    settings::WorkLimit,
 };
 use std::time::Instant;
 
-#[path = "doubleton_chains.rs"]
-mod doubleton_chains;
+impl EqualityStats {
+    fn reject(&mut self, reason: SubstitutionFailure) {
+        self.rejected_updates += 1;
+        match reason {
+            SubstitutionFailure::Numerical => self.numerical_rejections += 1,
+            SubstitutionFailure::ConstraintFill => self.constraint_fill_rejections += 1,
+            SubstitutionFailure::QuadraticFill => self.quadratic_fill_rejections += 1,
+            SubstitutionFailure::HessianGrowth => self.hessian_growth_rejections += 1,
+            SubstitutionFailure::Deadline => self.deadline_rejections += 1,
+        }
+    }
+}
 
 impl Model {
     /// Equality substitution with bounded stable alternatives and sparse-work scoring.
     pub fn short_equalities(&mut self, deadline: Instant) {
         self.enter(RuleId::ShortEqualities);
-        let max_fill = self.settings.substitution_fill;
         let options = self.settings.equalities;
-        let relative = if options.relative_pivot > 0.0 && options.relative_pivot <= 1.0 {
-            options.relative_pivot
-        } else {
-            1.0
-        };
+        let requeue = !matches!(options.work_limit, WorkLimit::Default);
         let mut work = options.work_limit.resolve(self.a.nnz().saturating_mul(2));
         let mut candidates = Vec::new();
         for i in self.queues.short_equalities.take_round() {
             if work == 0 || Instant::now() >= deadline {
-                if matches!(options.work_limit, crate::settings::WorkLimit::Default) {
+                if !requeue {
                     break;
                 }
                 self.queues.short_equalities.push(i);
@@ -40,72 +47,15 @@ impl Model {
             if !bounds.equality() {
                 continue;
             }
-            self.equality_stats.rows_examined += 1;
-            let row = self.a.row(i);
-            let length = row.len();
-            if length < 3 || length > options.max_row_length || options.max_pivot_attempts == 0 {
-                self.equality_stats.structural_rejections += 1;
-                continue;
-            }
-            // The bound and Hessian tests reject most candidates; load the
-            // column header and the row maximum only for the survivors.
-            let mut largest = None;
-            candidates.clear();
-            for (j, a) in row {
-                if (options.require_free_variable && self.bounds[j] != Bounds::FREE)
-                    || (options.require_linear_variable && !self.objective.p.column(j).is_empty())
-                {
-                    self.equality_stats.structural_rejections += 1;
-                    continue;
-                }
-                let degree = self.a.column(j).len();
-                if degree < options.min_column_length || degree > options.max_column_length {
-                    self.equality_stats.structural_rejections += 1;
-                    continue;
-                }
-                let largest = *largest
-                    .get_or_insert_with(|| row.iter().map(|(_, a)| a.abs()).fold(0.0, f64::max));
-                if a.abs() < largest && (relative == 1.0 || a.abs() / largest < relative) {
-                    self.equality_stats.pivot_rejections += 1;
-                    continue;
-                }
-                let diagonal = usize::from(self.objective.p.get(j, j) != 0.0);
-                let quadratic = (self.objective.p.column(j).len() - diagonal)
-                    .saturating_mul(length - 1)
-                    .saturating_add(
-                        diagonal.saturating_mul((length - 1).saturating_mul(length - 1)),
-                    )
-                    .saturating_mul(2);
-                let cost = length.saturating_mul(degree).saturating_add(quadratic);
-                let candidate = (
-                    self.bounds[j] != Bounds::FREE,
-                    if options.cost_aware { cost } else { degree },
-                    j,
-                    degree,
-                    cost,
-                );
-                if options.max_pivot_attempts == 1 && !candidates.is_empty() {
-                    if candidate < candidates[0] {
-                        candidates[0] = candidate;
-                    }
-                } else {
-                    candidates.push(candidate);
-                }
-            }
-            if candidates.len() > options.max_pivot_attempts {
-                candidates.select_nth_unstable(options.max_pivot_attempts);
-                candidates.truncate(options.max_pivot_attempts);
-            }
-            candidates.sort_unstable();
+            self.short_pivots(i, &mut candidates);
             let mut deferred = false;
-            for &(_, _, j, degree, estimate) in candidates.iter().take(options.max_pivot_attempts) {
+            for &pivot in &candidates {
+                let j = pivot.column;
                 if Instant::now() >= deadline {
                     deferred = true;
                     break;
                 }
-                let cost = self.a.column(j).iter().fold(estimate, |cost, (k, _)| {
-                    cost.saturating_add(self.a.row(k).len())
-                });
+                let cost = pivot.work(self);
                 if cost > work {
                     self.equality_stats.work_rejections += 1;
                     deferred = true;
@@ -117,50 +67,82 @@ impl Model {
                 let effective = if self.bounds[j] == Bounds::FREE {
                     Bounds::FREE
                 } else {
-                    let implied = self.singleton_range(i, j, self.a.get(i, j), bounds.lower);
+                    let implied = self.pivot_range(i, j, self.a.get(i, j), bounds.lower);
                     self.non_implied_bounds(j, implied)
                 };
-                let fill = if options.preserve_nonzeros {
-                    let removed = degree.saturating_add(if effective == Bounds::FREE {
-                        length - 1
-                    } else {
-                        0
-                    });
-                    max_fill.min(removed)
-                } else {
-                    max_fill
-                };
+                let fill = pivot.fill_limit(self, i, effective);
                 self.equality_stats.attempts += 1;
-                if self.substitute(i, j, effective, fill) {
-                    self.equality_stats.accepted += 1;
-                    deferred = false;
-                    break;
-                }
-                self.equality_stats.rejected_updates += 1;
-                use crate::model::objective::SubstitutionFailure;
-                match self.substitution_failure {
-                    SubstitutionFailure::Numerical => self.equality_stats.numerical_rejections += 1,
-                    SubstitutionFailure::ConstraintFill => {
-                        self.equality_stats.constraint_fill_rejections += 1
+                match self.substitute(i, j, effective, fill) {
+                    Ok(()) => {
+                        self.equality_stats.accepted += 1;
+                        deferred = false;
+                        break;
                     }
-                    SubstitutionFailure::QuadraticFill => {
-                        self.equality_stats.quadratic_fill_rejections += 1
-                    }
-                    SubstitutionFailure::HessianGrowth => {
-                        self.equality_stats.hessian_growth_rejections += 1
-                    }
-                    SubstitutionFailure::Deadline => self.equality_stats.deadline_rejections += 1,
+                    Err(reason) => self.equality_stats.reject(reason),
                 }
             }
-            if deferred && !matches!(options.work_limit, crate::settings::WorkLimit::Default) {
+            if deferred && requeue {
                 self.queues.short_equalities.push(i);
             }
         }
     }
 
-    /// Bounds of the singleton value when its row is made tight at `rhs`.
+    fn short_pivots(&mut self, i: usize, candidates: &mut Vec<Pivot>) {
+        let options = self.settings.equalities;
+        candidates.clear();
+        self.equality_stats.rows_examined += 1;
+        let row = self.a.row(i);
+        let length = row.len();
+        if length < 3 || length > options.max_row_length || options.max_pivot_attempts == 0 {
+            self.equality_stats.structural_rejections += 1;
+            return;
+        }
+        // The bound and Hessian tests reject most candidates; load the
+        // column header and the row maximum only for the survivors.
+        let priority = |p: &Pivot| {
+            (
+                self.bounds[p.column] != Bounds::FREE,
+                p.rank(options),
+                p.column,
+            )
+        };
+        let mut largest = None;
+
+        for (j, a) in row {
+            if (options.require_free_variable && self.bounds[j] != Bounds::FREE)
+                || (options.require_linear_variable && !self.objective.p.column(j).is_empty())
+            {
+                self.equality_stats.structural_rejections += 1;
+                continue;
+            }
+            let degree = self.a.column(j).len();
+            if degree < options.min_column_length || degree > options.max_column_length {
+                self.equality_stats.structural_rejections += 1;
+                continue;
+            }
+            let largest = *largest
+                .get_or_insert_with(|| row.iter().map(|(_, a)| a.abs()).fold(0.0, f64::max));
+            if !stable_pivot(a, largest, options.relative_pivot) {
+                self.equality_stats.pivot_rejections += 1;
+                continue;
+            }
+            let pivot = Pivot::new(self, j, degree, length);
+            if options.max_pivot_attempts == 1 && !candidates.is_empty() {
+                if priority(&pivot) < priority(&candidates[0]) {
+                    candidates[0] = pivot;
+                }
+            } else {
+                candidates.push(pivot);
+            }
+        }
+        if options.max_pivot_attempts > 1 {
+            Pivot::shortlist(candidates, options.max_pivot_attempts, priority);
+        }
+    }
+
+    /// Bounds of the pivot value when its row is made tight at `rhs`.
     /// These prove which original bounds can be removed with the column.
-    fn singleton_range(&mut self, row: usize, column: usize, pivot: f64, rhs: f64) -> Bounds {
+    fn pivot_range(&self, row: usize, column: usize, pivot: f64, rhs: f64) -> Bounds {
         let residual = self.residual_activity(row, column);
         let (lower, upper) = if pivot > 0.0 {
             (residual.max.value(), residual.min.value())
@@ -232,13 +214,13 @@ impl Model {
                 {
                     continue;
                 }
-                let implied = self.singleton_range(i, j, a, b.lower);
+                let implied = self.pivot_range(i, j, a, b.lower);
                 let effective = self.non_implied_bounds(j, implied);
                 // Defer columns with two non-implied bounds to the doubleton rule.
                 if effective.lower.is_finite() && effective.upper.is_finite() {
                     continue;
                 }
-                self.substitute(i, j, effective, max_fill);
+                let _ = self.substitute(i, j, effective, max_fill);
                 continue;
             }
             // A linear singleton prefers a particular side of its row. A
@@ -262,7 +244,7 @@ impl Model {
             if !rhs.is_finite() {
                 continue;
             }
-            let implied = self.singleton_range(i, j, a, rhs);
+            let implied = self.pivot_range(i, j, a, rhs);
             let effective = self.non_implied_bounds(j, implied);
             let reachable = if c > 0.0 {
                 !effective.lower.is_finite()
@@ -272,7 +254,7 @@ impl Model {
                 effective == Bounds::FREE
             };
             if reachable {
-                self.substitute_on_side(i, j, rhs, effective, max_fill);
+                let _ = self.substitute_on_side(i, j, rhs, effective, max_fill);
             }
         }
     }
@@ -333,14 +315,16 @@ impl Model {
             } else {
                 (k, j, a / b)
             };
-            // Rust has no CSR shift limit; max_fill bounds newly allocated
-            // coefficients in A and P; Hessian growth has a separate policy. Try the
-            // other pivot if fill or arithmetic makes the preferred direction unsuitable.
+            // Only linear doubletons can retry the other pivot safely.
             if !ratio.is_finite() || !(1e-7..=1e7).contains(&ratio.abs()) {
                 continue;
             }
-            if !self.substitute(i, first, self.bounds[first], max_fill) && !quadratic {
-                self.substitute(i, second, self.bounds[second], max_fill);
+            if self
+                .substitute(i, first, self.bounds[first], max_fill)
+                .is_err()
+                && !quadratic
+            {
+                let _ = self.substitute(i, second, self.bounds[second], max_fill);
             }
         }
     }
