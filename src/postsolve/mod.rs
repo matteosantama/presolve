@@ -157,18 +157,19 @@ impl Coordinates {
             p.y[i] = -v;
         }
     }
-    /// Compact coordinates of a working point, as `(x, z, y, conic_dual)`.
-    fn gather(&self, p: &Point) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    fn gather(&self, p: &Point, conic_slack: Vec<f64>) -> Solution {
         let pick = |map: &[usize], from: &[f64]| map.iter().map(|&k| from[k]).collect();
-        (
-            pick(&self.compact_to_stable_columns, &p.x),
-            pick(&self.compact_to_stable_columns, &p.z),
-            pick(&self.compact_to_stable_linear_rows, &p.y),
-            self.compact_to_stable_conic_rows
+        Solution {
+            x: pick(&self.compact_to_stable_columns, &p.x),
+            z: pick(&self.compact_to_stable_columns, &p.z),
+            y: pick(&self.compact_to_stable_linear_rows, &p.y),
+            conic_dual: self
+                .compact_to_stable_conic_rows
                 .iter()
                 .map(|&i| -p.y[i])
                 .collect(),
-        )
+            conic_slack,
+        }
     }
 }
 impl Postsolve {
@@ -295,33 +296,29 @@ impl Postsolve {
     pub fn reduce_warm_start(&self, point: SolutionRef<'_>) -> Solution {
         let mut p = Point::zeros(self.total_columns, self.total_rows);
         self.original().scatter(&mut p, point);
-        self.tape.reduce_point(&mut p);
-        let (x, z, y, conic_dual) = self.coordinates.gather(&p);
-        let conic_slack =
-            if !self.input_conic.is_empty() && self.tape.transforms_conic_coordinates() {
-                let mut slacks = vec![0.0; self.total_rows];
-                for (&row, &value) in self.input_conic.iter().zip(point.conic_slack) {
-                    slacks[row] = value;
-                }
-                self.tape.reduce_slacks(&mut slacks);
-                self.coordinates
-                    .compact_to_stable_conic_rows
-                    .iter()
-                    .map(|&row| slacks[row])
-                    .collect()
-            } else {
-                self.direct_slacks
-                    .iter()
-                    .map(|&(original, _)| point.conic_slack[original])
-                    .collect()
-            };
-        Solution {
-            x,
-            z,
-            y,
-            conic_dual,
-            conic_slack,
-        }
+        let mut slacks = if self.direct_slacks.len() == self.reduced_conic_dimension() {
+            Vec::new()
+        } else {
+            let mut slacks = vec![0.0; self.total_rows];
+            for (&row, &value) in self.input_conic.iter().zip(point.conic_slack) {
+                slacks[row] = value;
+            }
+            slacks
+        };
+        self.tape.reduce_point(&mut p, &mut slacks);
+        let conic_slack = if slacks.is_empty() {
+            self.direct_slacks
+                .iter()
+                .map(|&(original, _)| point.conic_slack[original])
+                .collect()
+        } else {
+            self.coordinates
+                .compact_to_stable_conic_rows
+                .iter()
+                .map(|&row| slacks[row])
+                .collect()
+        };
+        self.coordinates.gather(&p, conic_slack)
     }
 }
 

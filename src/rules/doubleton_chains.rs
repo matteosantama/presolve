@@ -438,7 +438,7 @@ mod tests {
             assert_eq!(model.alive.iter().filter(|&&a| a).count(), 2);
             assert_eq!(model.a.nnz(), 4);
             let mut warm = original.clone();
-            model.postsolve.reduce_point(&mut warm);
+            model.postsolve.reduce_point(&mut warm, &mut []);
             stationary(&model, &warm, true);
             assert_eq!(
                 model.objective.constant

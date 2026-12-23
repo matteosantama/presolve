@@ -213,7 +213,7 @@ mod tests {
             z: vec![0.; 3],
         };
         let mut p = original.clone();
-        m.postsolve.reduce_point(&mut p);
+        m.postsolve.reduce_point(&mut p, &mut []);
         m.postsolve.recover(&mut p, Recovery::Solution);
         assert_eq!(p.x, original.x);
         for (j, _) in a[0].iter().enumerate() {
@@ -266,7 +266,7 @@ mod tests {
             z: vec![0.; 3],
         };
         let mut restored = original.clone();
-        m.postsolve.reduce_point(&mut restored);
+        m.postsolve.reduce_point(&mut restored, &mut []);
         m.postsolve.recover(&mut restored, Recovery::Solution);
         assert_eq!(restored.x, original.x);
         for (j, _) in a[0].iter().enumerate() {

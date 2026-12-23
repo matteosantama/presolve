@@ -430,7 +430,7 @@ mod tests {
                 assert_eq!(model.objective.p.nnz(), before_p);
                 if accepted {
                     let mut point = original.clone();
-                    model.postsolve.reduce_point(&mut point);
+                    model.postsolve.reduce_point(&mut point, &mut []);
                     model.postsolve.recover(&mut point, Recovery::Solution);
                     assert_eq!(point.x, original.x);
                     assert_eq!(point.y, original.y);

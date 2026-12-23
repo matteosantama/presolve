@@ -1,5 +1,5 @@
 //! Export the surviving rows and columns and their postsolve map.
-use super::{Input, Model, RowDomain};
+use super::{Input, Model, RowDomain, inverse};
 use crate::{
     matrix::CscMatrix,
     postsolve::{Coordinates, Postsolve, SolutionRef},
@@ -54,15 +54,6 @@ fn survivors(model: &Model) -> Survivors {
     }
 }
 
-/// Inverse of a compact-to-stable map; unmapped stable indices hold `usize::MAX`.
-fn inverse(map: &[usize], len: usize) -> Vec<usize> {
-    let mut out = vec![usize::MAX; len];
-    for (at, &j) in map.iter().enumerate() {
-        out[j] = at;
-    }
-    out
-}
-
 /// The recovery map takes the survivor index vectors and the model's tape.
 fn build_postsolve(
     model: &mut Model,
@@ -75,36 +66,11 @@ fn build_postsolve(
         compact_to_stable_linear_rows: survivors.linear_rows,
         compact_to_stable_conic_rows: survivors.conic_rows,
     };
-    // Surviving cone coordinates keep their input position for slack copies.
-    let original_positions = if input_conic.is_empty() {
-        Vec::new()
-    } else {
-        inverse(&input_conic, model.rows.len())
-    };
-    let transformed: std::collections::HashSet<_> =
-        if coordinates.compact_to_stable_conic_rows.is_empty() {
-            std::collections::HashSet::new()
-        } else {
-            model
-                .postsolve
-                .records
-                .iter()
-                .filter_map(|record| {
-                    if let crate::model::tape::Record::SocAggregated { row, .. } = record {
-                        Some(*row)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
-    let direct_slacks = coordinates
-        .compact_to_stable_conic_rows
-        .iter()
-        .enumerate()
-        .filter(|&(_, i)| !transformed.contains(i))
-        .map(|(at, &i)| (original_positions[i], at))
-        .collect();
+    let direct_slacks = model.postsolve.direct_slacks(
+        &input_conic,
+        &coordinates.compact_to_stable_conic_rows,
+        model.rows.len(),
+    );
     let postsolve = Postsolve {
         total_columns: model.bounds.len(),
         total_rows: model.rows.len(),

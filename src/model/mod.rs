@@ -90,6 +90,15 @@ pub(crate) struct Model {
     pub reductions: Reductions,
 }
 
+/// Inverse of a compact-to-stable map; unmapped stable indices hold `usize::MAX`.
+fn inverse(map: &[usize], len: usize) -> Vec<usize> {
+    let mut out = vec![usize::MAX; len];
+    for (at, &j) in map.iter().enumerate() {
+        out[j] = at;
+    }
+    out
+}
+
 /// Translate a right-hand side under x_k = offset + ... . Infinite sides
 /// remain infinite; overflow of a formerly finite side rejects the rule.
 pub(crate) fn shifted(domain: RowDomain, shift: f64) -> Option<RowDomain> {
