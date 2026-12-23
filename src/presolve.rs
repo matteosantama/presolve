@@ -64,36 +64,27 @@ impl Presolver {
     /// Input validity is the caller's responsibility.
     pub fn presolve(&self, problem: Problem) -> PresolveResult {
         let start = Instant::now();
-        let budget = self.settings.time_limit.min(MAX_BUDGET);
-        let (mut model, input) = Model::prepare(problem, &self.settings, start.checked_add(budget));
-        let run = model.run(budget.saturating_sub(start.elapsed()), &self.executor);
+        let deadline = start + self.settings.time_limit.min(MAX_BUDGET);
+        let (mut model, input) = Model::prepare(problem, &self.settings, Some(deadline));
+        let run = rules::run(&mut model, &self.executor, deadline);
         finish(model, input, run, start)
     }
 }
 
-fn finish(
-    mut model: Model,
-    input: Input,
-    run: Result<rules::Stats, Certificate>,
-    start: Instant,
-) -> PresolveResult {
-    let (phases, terminal) = match run {
-        Ok(phases) => (phases, None),
-        Err(certificate) => (
-            rules::Stats::default(),
-            certificate_outcome(&model, input.map(), certificate),
-        ),
-    };
+fn finish(mut model: Model, input: Input, run: rules::Run, start: Instant) -> PresolveResult {
+    let terminal = run
+        .certificate
+        .and_then(|cert| certificate_outcome(&model, input.map(), cert));
     let time_limit = model.settings.time_limit;
     let mut stats = Stats {
         before: input.before,
         after: None,
         equalities: model.equality_stats,
         reductions: std::mem::take(&mut model.reductions),
-        phases: model.phases,
+        phases: run.phases,
         quadratic_changed: model.objective.p.revision != 0,
-        parallel_comparisons: phases.parallel_comparisons,
-        time_limit_reached: phases.time_limit,
+        parallel_comparisons: run.parallel_comparisons,
+        time_limit_reached: false,
         elapsed: Duration::ZERO,
     };
     let outcome = match terminal {
@@ -105,7 +96,7 @@ fn finish(
         }
     };
     stats.elapsed = start.elapsed();
-    stats.time_limit_reached |= stats.elapsed >= time_limit;
+    stats.time_limit_reached = stats.elapsed >= time_limit;
     PresolveResult { outcome, stats }
 }
 

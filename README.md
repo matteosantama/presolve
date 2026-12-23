@@ -468,7 +468,7 @@ zero-head face reduction in this implementation.
 
 ## Scheduling and numerical controls
 
-The [scheduler](src/rules/mod.rs) runs rules in the following order. The
+The [scheduler](src/rules/scheduler.rs) runs rules in the following order. The
 thresholds below describe the default configuration. When enabled, LP folding
 runs first, after extracting singleton bounds, so later pivot choices have not
 yet broken the original symmetry:

@@ -25,7 +25,7 @@ use crate::{
         tape::{Certificate, Equation, Point, Record, Recovery, RecoveryTape, Side},
     },
     problem::Bounds,
-    result::{Phases, ReductionKind, Reductions, RuleId, Size},
+    result::{ReductionKind, Reductions, RuleId, Size},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -95,7 +95,6 @@ pub(crate) struct Model {
     /// scheduling starts.
     pub rule: Option<RuleId>,
     pub reductions: Reductions,
-    pub phases: Phases,
 }
 
 /// A row never has this many infinite terms, so the count marks a cached
@@ -260,7 +259,6 @@ impl Model {
             changed_cones,
             rule: None,
             reductions: Reductions::default(),
-            phases: Phases::default(),
         };
         for j in 0..n {
             model.column_changed(j);
