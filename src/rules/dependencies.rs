@@ -17,7 +17,7 @@ struct BasisRow {
     proof: Entries,
 }
 
-fn exact_product(a: f64, b: f64) -> Option<f64> {
+pub(super) fn exact_product(a: f64, b: f64) -> Option<f64> {
     let product = a * b;
     if a == 0.0 || b == 0.0 {
         return Some(0.0);

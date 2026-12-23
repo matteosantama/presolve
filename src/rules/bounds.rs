@@ -9,7 +9,7 @@ use crate::{
         activity::Activity,
         tape::{Certificate, Equation, Side},
     },
-    problem::Bounds,
+    problem::{Bounds, Cone},
 };
 use std::sync::Arc;
 
@@ -154,6 +154,38 @@ impl Model {
         }
         for j in lower_candidates {
             self.remove_redundant_bound(j, Side::Lower);
+        }
+        for block in 0..self.cones.len() {
+            let heads = match self.cones[block] {
+                Cone::SecondOrder(_) => 1,
+                Cone::RotatedSecondOrder(_) => 2,
+                _ => continue,
+            };
+            for k in 0..heads.min(self.cone_rows[block].len()) {
+                self.remove_cone_head_bound(self.cone_rows[block][k]);
+            }
+        }
+    }
+
+    /// A singleton head enforces rhs − a xⱼ ≥ 0. Drop an identical bound
+    /// only when the product is exact, since rhs / a can round inward.
+    fn remove_cone_head_bound(&mut self, i: usize) {
+        let RowDomain::Cone { rhs, .. } = self.rows[i] else {
+            return;
+        };
+        let row = self.a.row(i);
+        if row.len() != 1 {
+            return;
+        }
+        let (j, a) = row.iter().next().unwrap();
+        let side = if a > 0.0 { Side::Upper } else { Side::Lower };
+        let bounds = self.bounds[j];
+        let value = side.value(bounds);
+        if !bounds.equality()
+            && value.is_finite()
+            && super::dependencies::exact_product(a, value) == Some(rhs)
+        {
+            self.relax_bound(j, side);
         }
     }
 

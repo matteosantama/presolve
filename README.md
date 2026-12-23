@@ -154,8 +154,10 @@ Source: [bounds.rs](src/rules/bounds.rs).
 a finite bound side if a retained linear row and the other variables' current
 bounds imply a restriction at least as strong. For example, `x + y ≤ 5` and
 `y ≥ 2` make an explicit `x ≤ 4` unnecessary. Implications are recomputed as
-bounds disappear to avoid circular proofs. This final pass lets explicit bounds
-help earlier rules, then removes unnecessary bound constraints before solving.
+bounds disappear to avoid circular proofs. The pass also drops exact duplicates
+of bounds enforced by a single-variable cone head (the first coordinate of an
+SOC or either of the first two coordinates of a rotated SOC). This final pass
+lets explicit bounds help earlier rules before removing them from the solve.
 It is skipped when the main run reports a time limit.
 Source: [bounds.rs](src/rules/bounds.rs).
 
