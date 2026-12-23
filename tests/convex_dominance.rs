@@ -146,8 +146,6 @@ fn configurable_gate_accounts_for_quadratic_work_and_is_independent_of_progress(
             .unwrap(),
     );
     assert_eq!(Settings::default().convex_dominance.minimum_reduction, 0.05);
-    let aggressive = Settings::aggressive(std::time::Duration::from_secs(1));
-    assert_eq!(aggressive.convex_dominance.minimum_reduction, 0.0);
     // Repeating exploration after any edit must not bypass the separate gate.
     let mut options = settings(true);
     options.progress = Progress::AnyChange;
@@ -159,7 +157,7 @@ fn configurable_gate_accounts_for_quadratic_work_and_is_independent_of_progress(
         Outcome::Unchanged(_)
     ));
     for (threshold, accepted) in [
-        (aggressive.convex_dominance.minimum_reduction, true),
+        (0.0, true),
         (0.01, true),
         (0.05, false),
         (f64::NAN, false),

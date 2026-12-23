@@ -61,57 +61,6 @@ impl Default for Settings {
         }
     }
 }
-impl Settings {
-    /// Favor dimensional reduction within the caller's soft time budget.
-    /// Allow unlimited fill and Hessian growth, bounded and quadratic equality
-    /// pivots, and exploration after any model edit. Candidate row and column
-    /// lengths are capped at 16 to avoid spending the budget on very expensive
-    /// substitutions. These limits and every other field remain configurable.
-    /// Sparsification uses only equality references, adding no activity variables.
-    /// The default execution width remains one thread.
-    pub fn aggressive(time_limit: Duration) -> Self {
-        Self {
-            time_limit,
-            substitution_fill: usize::MAX,
-            allow_hessian_growth: true,
-            rules: Rules {
-                equality_dependencies: true,
-                dual_propagation: true,
-                dominated_columns: true,
-                ..Rules::default()
-            },
-            equalities: EqualitySettings {
-                max_row_length: 16,
-                min_column_length: 1,
-                max_column_length: 16,
-                require_free_variable: false,
-                require_linear_variable: false,
-                preserve_nonzeros: false,
-                work_limit: WorkLimit::Unlimited,
-                ..EqualitySettings::default()
-            },
-            propagation: PropagationSettings {
-                minimum_relative_gain: 0.005,
-                additional_rounds: usize::MAX,
-                work_limit: WorkLimit::Unlimited,
-                ..PropagationSettings::default()
-            },
-            convex_dominance: ConvexDominanceSettings {
-                minimum_reduction: 0.0,
-            },
-            progress: Progress::AnyChange,
-            sparsification: SparsificationSettings {
-                allow_auxiliary_variables: false,
-                ..SparsificationSettings::default()
-            },
-            dominated_columns: DominatedColumnSettings {
-                general_search: true,
-                ..DominatedColumnSettings::default()
-            },
-            ..Self::default()
-        }
-    }
-}
 
 /// Independent switches for rule families.
 #[derive(Clone, Copy, Debug)]
@@ -127,7 +76,7 @@ pub struct Rules {
     /// feasible point can slide onto a row side or a variable bound without
     /// increasing the objective; each direction is verified exactly before the
     /// reduction is applied. Off by default: one pass costs about 6% of
-    /// presolve time on the benchmark corpora; the aggressive preset enables it.
+    /// presolve time on the benchmark corpora.
     pub dual_propagation: bool,
     pub singleton_rows: bool,
     pub singleton_columns: bool,
@@ -158,7 +107,7 @@ pub struct Rules {
     /// Fix a linear column whose weight can always be shifted onto another
     /// column without violating a row or increasing the objective. Off by
     /// default: the identical-support test costs about 2% of presolve time on
-    /// the benchmark corpora; the aggressive preset enables it.
+    /// the benchmark corpora.
     pub dominated_columns: bool,
     pub sparsification: bool,
     /// Structural and constant-block cone rules with finite dual recovery.
@@ -374,7 +323,7 @@ pub struct DualPropagationSettings {
 #[derive(Clone, Copy, Debug)]
 pub struct ConvexDominanceSettings {
     /// Require a strictly larger fractional reduction in the current A + P
-    /// nonzeros. Default: 0.05 (5%). Aggressive: 0.0 (any nonempty batch).
+    /// nonzeros. The default is 0.05 (5%). Zero accepts any nonempty batch.
     /// Values are clamped to [0, 1]; NaN uses 0.05. This gate is independent
     /// of Settings::progress and does not guarantee fewer solver iterations.
     pub minimum_reduction: f64,

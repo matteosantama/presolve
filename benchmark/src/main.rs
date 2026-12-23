@@ -1,7 +1,7 @@
 //! Deterministic presolve snapshots of the benchmark corpus, and their
 //! comparison.
 //!
-//! `snapshot` presolves every instance under a profile and writes one JSON
+//! `snapshot` presolves every instance and writes one JSON
 //! record per line. `compare` diffs two snapshots and exits with status 1
 //! when statuses, outcomes, sizes, or reductions differ, 0 when only work
 //! counters or nothing differ, and 2 on error. `verify` checks presolve
@@ -12,11 +12,10 @@ use benchmark::allocations::Counting;
 use benchmark::compare::{self, Comparison};
 use benchmark::corpus;
 use benchmark::mps;
-use benchmark::run::{self, Profile};
+use benchmark::run;
 use benchmark::snapshot::{self, Run};
 use benchmark::verify;
 use clap::{Parser, Subcommand};
-use presolve::Presolver;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -35,8 +34,6 @@ struct Cli {
 enum Command {
     /// Presolve the corpus and write a snapshot.
     Snapshot {
-        #[arg(long, value_enum, default_value = "default")]
-        profile: Profile,
         /// Directory whose subdirectories are instance families.
         #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/data"))]
         data: PathBuf,
@@ -61,8 +58,6 @@ enum Command {
     },
     /// Check presolve and postsolve against Clarabel and write the verdicts.
     Verify {
-        #[arg(long, value_enum, default_value = "default")]
-        profile: Profile,
         #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/data"))]
         data: PathBuf,
         #[arg(long = "family")]
@@ -85,8 +80,6 @@ enum Command {
         /// The instance, as FAMILY/NAME.
         #[arg(long)]
         instance: String,
-        #[arg(long, value_enum, default_value = "default")]
-        profile: Profile,
         /// Directory whose subdirectories are instance families.
         #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/data"))]
         data: PathBuf,
@@ -109,7 +102,6 @@ enum Command {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Snapshot {
-            profile,
             data,
             families,
             limits,
@@ -118,7 +110,6 @@ fn main() -> ExitCode {
             slowest,
             out,
         } => match take_snapshot(
-            profile,
             &data,
             &families,
             if all_sizes { &[] } else { &limits },
@@ -133,7 +124,6 @@ fn main() -> ExitCode {
             }
         },
         Command::Verify {
-            profile,
             data,
             families,
             limits,
@@ -145,8 +135,8 @@ fn main() -> ExitCode {
             let limits = if all_sizes { &[][..] } else { &limits };
             let run = select(&data, &families, limits).and_then(|instances| {
                 let start = Instant::now();
-                let mut records = verify::run(&instances, profile, jobs, time_limit)?;
-                eprint!("{}", verify::summarize(&records, profile, start.elapsed()));
+                let mut records = verify::run(&instances, jobs, time_limit)?;
+                eprint!("{}", verify::summarize(&records, start.elapsed()));
                 verify::write(&out, &mut records).map_err(|e| format!("{}: {e}", out.display()))?;
                 Ok(records.iter().any(|r| r.verdict == verify::Verdict::Fail))
             });
@@ -161,10 +151,9 @@ fn main() -> ExitCode {
         }
         Command::Profile {
             instance,
-            profile,
             data,
             repeat,
-        } => match profile_instance(&data, &instance, profile, repeat) {
+        } => match profile_instance(&data, &instance, repeat) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -200,7 +189,6 @@ fn main() -> ExitCode {
 }
 
 fn take_snapshot(
-    profile: Profile,
     data: &std::path::Path,
     families: &[String],
     limits: &[corpus::SizeLimit],
@@ -210,7 +198,7 @@ fn take_snapshot(
 ) -> Result<(), String> {
     let instances = select(data, families, limits)?;
     let start = Instant::now();
-    let outcomes = run::run(&instances, profile, jobs)?;
+    let outcomes = run::run(&instances, jobs)?;
     let wall = start.elapsed();
     let mut timed: Vec<_> = outcomes
         .iter()
@@ -229,7 +217,7 @@ fn take_snapshot(
         })
         .collect();
     eprintln!(
-        "{} instances under the {profile:?} profile in {:.1} s wall; presolve {:.1} s summed over instances.",
+        "{} instances in {:.1} s wall; presolve {:.1} s summed over instances.",
         outcomes.len(),
         wall.as_secs_f64(),
         presolve_total
@@ -285,15 +273,10 @@ fn select(
 }
 
 /// Presolve `instance` `repeat` times and report the time of each call.
-fn profile_instance(
-    data: &std::path::Path,
-    instance: &str,
-    profile: Profile,
-    repeat: usize,
-) -> Result<(), String> {
+fn profile_instance(data: &std::path::Path, instance: &str, repeat: usize) -> Result<(), String> {
     let instance = corpus::find(data, instance).map_err(|e| format!("{}: {e}", data.display()))?;
     let problem = mps::read(&instance.path).map_err(|e| format!("{}: {e}", instance.id()))?;
-    let presolver = Presolver::new(profile.settings()).map_err(|e| e.to_string())?;
+    let presolver = run::presolver();
     let mut times = Vec::with_capacity(repeat);
     for _ in 0..repeat {
         let input = problem.clone();
@@ -306,7 +289,7 @@ fn profile_instance(
     if let (Some(min), Some(max)) = (times.first(), times.last()) {
         let total: std::time::Duration = times.iter().sum();
         eprintln!(
-            "{} under the {profile:?} profile, {repeat} calls: min {:.3} ms, median {:.3} ms, max {:.3} ms, total {:.2} s.",
+            "{}, {repeat} calls: min {:.3} ms, median {:.3} ms, max {:.3} ms, total {:.2} s.",
             instance.id(),
             min.as_secs_f64() * 1e3,
             times[times.len() / 2].as_secs_f64() * 1e3,

@@ -36,7 +36,7 @@ use crate::checks::{Measures, Model};
 use crate::corpus::Instance;
 use crate::mps;
 use crate::reference::{self, Answer, Reference};
-use crate::run::{Profile, panic_message};
+use crate::run::{panic_message, presolver};
 use presolve::matrix::{CscMatrix, CscMatrixRef};
 use presolve::postsolve::Solution;
 use presolve::problem::{Constraint, Problem};
@@ -578,13 +578,8 @@ fn well_formed(p: &Problem) -> Result<(), String> {
 }
 
 /// Verify `instances` on `jobs` worker threads, zero meaning one per core.
-pub fn run(
-    instances: &[Instance],
-    profile: Profile,
-    jobs: usize,
-    time_limit: f64,
-) -> Result<Vec<Record>, String> {
-    let presolver = Presolver::new(profile.settings()).map_err(|e| e.to_string())?;
+pub fn run(instances: &[Instance], jobs: usize, time_limit: f64) -> Result<Vec<Record>, String> {
+    let presolver = presolver();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .build()
@@ -623,10 +618,10 @@ pub fn write(path: &Path, records: &mut [Record]) -> io::Result<()> {
 }
 
 /// Counts by verdict, then every failure and inconclusive instance.
-pub fn summarize(records: &[Record], profile: Profile, wall: Duration) -> String {
+pub fn summarize(records: &[Record], wall: Duration) -> String {
     let count = |v: Verdict| records.iter().filter(|r| r.verdict == v).count();
     let mut s = format!(
-        "{} instances under the {profile:?} profile in {:.1} s wall: {} pass, {} fail, {} inconclusive.\n",
+        "{} instances in {:.1} s wall: {} pass, {} fail, {} inconclusive.\n",
         records.len(),
         wall.as_secs_f64(),
         count(Verdict::Pass),
@@ -716,10 +711,6 @@ mod tests {
             variable_bounds: variables.to_vec(),
             cones: Vec::new(),
         }
-    }
-
-    fn presolver() -> Presolver {
-        Presolver::new(Profile::Default.settings()).unwrap()
     }
 
     /// Fixed x4 and x5, with rows long enough to leave a reduced LP.

@@ -4,7 +4,7 @@ Records presolve's reductions on the MPS corpus in `data`, one subdirectory
 per family, and compares them between versions.
 
 ```sh
-cargo run --release -p benchmark -- snapshot --profile default --out benchmark/results/base.jsonl
+cargo run --release -p benchmark -- snapshot --out benchmark/results/base.jsonl
 cargo run --release -p benchmark -- compare benchmark/results/base.jsonl benchmark/results/head.jsonl
 ```
 

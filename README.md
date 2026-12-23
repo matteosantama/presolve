@@ -4,12 +4,9 @@ Sparse presolve and postsolve for convex quadratic and conic optimization in Rus
 The library simplifies a problem before it reaches a solver, then maps solutions
 and certificates back to the original variables and constraints.
 
-This README catalogs the implemented rules, their applicability, and how they
-interact. Core cleanup and reduction rules are enabled by default; the bounded
-equality-dependency pass, dual propagation, and dominated columns are enabled by
-the aggressive preset. Defaults include structural LP reductions and final row
-cleanup while retaining finite work budgets and no Hessian growth.
-Optional rules have independent switches.
+The default settings enable structural LP reductions and a final parallel-row
+scan while limiting work and preventing Hessian growth. Equality dependency
+checks, dual propagation, and dominated columns can be enabled independently.
 
 ## Installation
 
@@ -214,8 +211,8 @@ certificate. A conclusion whose direction fails the exact test is skipped.
 For example, with a free `x` costing `-1` in the single row `x - y ≤ 0`, the
 dual equality `y₀ = -1` proposes making the row tight; its direction is the
 unit step along `x`, which increases the row activity and lowers the objective,
-so the row becomes an equality. The rule is enabled by `Settings::aggressive`
-and off by default: in the Netlib and Maros–Mészáros comparison it removed
+so the row becomes an equality. Dual propagation is off by default.
+In the Netlib and Maros–Mészáros comparison it removed
 1481 variables and 474 rows (MAROS-R7 860 columns, 80BAU3B 377 columns and 300
 rows) but its single pass added about 6% to the corpus presolve time, mostly
 on problems where it proves nothing.
@@ -311,8 +308,8 @@ rewrites no retained coefficients, and uses fixed-variable recovery records.
 
 Convex-dominance removals are planned before changing the model. Set
 `settings.convex_dominance.minimum_reduction` to the required fractional
-reduction in the current `A + P` nonzeros. The default is `0.05` (more than 5%);
-`Settings::aggressive` uses `0.0` (any nonempty batch). This setting is independent
+reduction in the current `A + P` nonzeros. The default is `0.05` (more than 5%).
+Set it to `0.0` to accept any nonempty batch. This setting is independent
 of `Settings::progress`. Values are clamped to `[0, 1]`, and NaN uses `0.05`.
 The gate is a structural work-saving heuristic, not a guarantee of fewer solver
 iterations. Expiration during planning discards the plan; an accepted batch
@@ -343,9 +340,8 @@ rounding residual could underflow are rejected. This is a conservative subset
 of numerical rank detection and can miss dependent decimal-valued rows.
 `dependencies.max_row_length` (128), `max_basis_rows` (64), and `work_limit`
 (default four times A nonzeros) bound scratch work and memory. The pass runs
-once and drains consequences through the existing cleanup rules. It is enabled
-by `Settings::aggressive`; enable it explicitly elsewhere only when the extra
-reductions justify its measured cost.
+once and drains consequences through the existing cleanup rules. Enable it
+with `settings.rules.equality_dependencies = true`.
 
 ### Parallel structure
 
@@ -412,9 +408,8 @@ with up to 32 followers under `dominated_columns.work_limit`.
 columns of its shortest row of at most 256 entries, which finds pairs with
 nested or overlapping supports at a cost proportional to the visits.
 
-The rule is enabled by `Settings::aggressive`, with the general search, and
-off by default: in the Netlib and Maros–Mészáros comparison the identical-
-support test removed 1638 variables (STANDATA, STANDGUB and QSTANDAT lose 324
+The rule is off by default. In the Netlib and Maros–Mészáros comparison the
+identical-support test removed 1638 variables (STANDATA, STANDGUB and QSTANDAT lose 324
 each, WOODW 242) but added about 2% to the corpus presolve time.
 Source: [dominated_columns.rs](src/rules/dominated_columns.rs).
 
@@ -515,12 +510,12 @@ time budget can still prevent further reductions.
 | `equalities.require_linear_variable` | `true` | Require a pivot absent from the Hessian. |
 | `equalities.preserve_nonzeros` | `true` | Cap new coefficients by removed constraint entries, preventing net growth in total constraint and Hessian nonzeros. |
 | `equalities.work_limit` | `Default` | Estimated entry visits per pass; default is twice the current constraint nonzeros. |
-| `propagation.minimum_relative_gain` | `0.01` | Relative threshold for finite non-fixing bound changes; aggressive uses `0.005`. |
+| `propagation.minimum_relative_gain` | `0.01` | Relative threshold for finite non-fixing bound changes. |
 | `propagation.minimum_gain_factor` | `1e4` | Absolute threshold multiplier applied to `numerics.feasibility`. |
 | `propagation.additional_rounds` | `3` | Extra propagation rounds after the initial pass; `usize::MAX` removes the cap. |
 | `propagation.work_limit` | `Default` | Work allowance across extra rounds; default is `max(constraint nonzeros / 4, 256)`. |
 | `dual_propagation.work_limit` | `Default` | Column visits in the dual propagation pass; default is four times the constraint nonzeros. |
-| `dominated_columns.general_search` | `false` | Also search from each column's shortest row; the aggressive preset enables it. |
+| `dominated_columns.general_search` | `false` | Also search from each column's shortest row. |
 | `dominated_columns.work_limit` | `Default` | Candidate visits and merge steps per dominated-column scan; default is twice the constraint nonzeros. |
 | `progress` | `Nonzeros { minimum_reduction: 0.05 }` | Fractional nonzero decrease required to continue, or `AnyChange` to continue after any edit. |
 | `sparsification.allow_auxiliary_variables` | `true` | Allow inequality references that introduce activity variables; `false` uses equality references only. |
@@ -582,38 +577,6 @@ and skips reconstruction of unchanged singleton classes. The final row scan
 runs after reductions that can expose duplicates. These schedules avoid redundant
 work; they do not promise a speedup on every problem. Solver-specific integrations
 may retain their existing eligibility checks when using these defaults.
-
-### Aggressive dimensional reduction
-
-Use the measured aggressive preset when fewer variables and constraints matter
-more than matrix sparsity:
-
-```rust
-use presolve::Settings;
-use std::time::Duration;
-
-let settings = Settings::aggressive(Duration::from_secs(2));
-```
-
-This enables unrestricted substitution fill and Hessian growth, admits bounded
-and quadratic equality pivots, continues after any model edit, and removes the
-extra propagation round and work caps. It enables bounded exact equality
-dependency checks, dual propagation, the general dominated-column search, and
-lowers the relative propagation gain threshold to 0.005.
-It uses equality-only sparsification and keeps the default numerical tolerances
-and one-thread execution.
-
-Candidate equality rows and pivot columns are limited to 16 entries. These are
-search limits, not fill limits: a selected substitution can introduce any number
-of coefficients. In the Netlib and Maros–Mészáros comparison, this restriction
-produced more dimensional reduction within the budget than admitting every
-candidate. Set `equalities.max_row_length` and `equalities.max_column_length` to
-`usize::MAX` to remove these limits too. All preset fields remain editable.
-
-The preset is a starting point, not a guarantee of the smallest model on every
-problem. The [benchmark crate](benchmark/README.md) compares dimensions and
-reductions under the default and aggressive presets on any directory of MPS
-files, including your own models.
 
 Equality substitution also rejects near-cancellation when a nonzero updated
 coefficient is smaller than `1e-10` times the larger contributing term. This
