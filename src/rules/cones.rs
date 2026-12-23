@@ -180,13 +180,13 @@ impl Model {
     pub fn simplify_cones(&mut self) -> Result<(), Certificate> {
         self.enter(RuleId::Cones);
         let mut visited = 0_usize;
-        while let Some(block) = self.changed_cones.pop() {
+        while let Some(block) = self.queues.changed_cones.pop() {
             if visited.is_multiple_of(256)
                 && self
                     .deadline
                     .is_some_and(|d| std::time::Instant::now() >= d)
             {
-                self.changed_cones.push(block);
+                self.queues.changed_cones.push(block);
                 break;
             }
             visited += 1;
@@ -399,7 +399,7 @@ impl Model {
                                 order: component.len(),
                             });
                             self.cone_rows.push(new_rows);
-                            self.changed_cones.push(new_block);
+                            self.queues.changed_cones.push(new_block);
                         }
                     }
                     for (k, &i) in rows.iter().enumerate() {

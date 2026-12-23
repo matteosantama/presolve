@@ -5,7 +5,7 @@
 use super::significant_progress;
 use crate::{
     executor::Executor,
-    model::{Model, RowDomain, tape::Certificate},
+    model::{Model, tape::Certificate},
     result::Phases,
     settings::Progress,
 };
@@ -112,7 +112,7 @@ impl Scheduler<'_> {
                 return Ok(());
             }
             if matches!(self.model.settings.progress, Progress::AnyChange) {
-                self.requeue_equalities();
+                self.model.queues.requeue_equalities();
             }
         }
     }
@@ -328,19 +328,5 @@ impl Scheduler<'_> {
             self.model.work_size(),
             before.revision != self.model.revision,
         )
-    }
-
-    /// A pivot's degree or curvature can change without editing the equality itself.
-    fn requeue_equalities(&mut self) {
-        let model = &mut self.model;
-        for (i, row) in model.rows.iter().enumerate() {
-            if matches!(row, RowDomain::Linear(b) if b.equality()) {
-                match model.a.row(i).len() {
-                    2 => model.queues.doubleton_rows.push(i),
-                    3.. => model.queues.short_equalities.push(i),
-                    _ => {}
-                }
-            }
-        }
     }
 }
