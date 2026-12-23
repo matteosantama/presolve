@@ -8,10 +8,7 @@ pub use cone::Cone;
 pub(crate) use cone::Membership;
 pub use conic::{ConicData, ConicExport, ConicMap};
 
-use crate::{
-    matrix::{CscMatrix, sparse::SymmetricMatrix},
-    model::objective::Objective,
-};
+use crate::matrix::CscMatrix;
 
 /// One row of the shared constraint matrix. Cone coordinates in a block are
 /// consecutive; `block` indexes the cone list, independently of opaque IDs.
@@ -72,19 +69,6 @@ impl Problem {
             Bounds::FREE
         } else {
             self.variable_bounds[j]
-        }
-    }
-    /// The working objective: a symmetric copy of the Hessian and the moved
-    /// linear coefficients.
-    pub(crate) fn take_objective(&mut self) -> Objective {
-        Objective {
-            p: self.p.as_ref().map_or_else(
-                || SymmetricMatrix::zeros(self.c.len()),
-                |p| SymmetricMatrix::from_upper_columns(p.columns(), |j| p.as_ref().column(j)),
-            ),
-            c: std::mem::take(&mut self.c),
-            constant: self.c0,
-            scratch: Default::default(),
         }
     }
 }

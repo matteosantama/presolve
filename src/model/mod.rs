@@ -8,9 +8,13 @@
 //! `P x + c = A^T y + z`, with positive multipliers on lower bounds.
 
 pub(crate) mod activity;
+mod export;
+mod input;
 pub(crate) mod objective;
 pub(crate) mod queues;
 pub(crate) mod tape;
+
+pub(crate) use input::Input;
 
 use crate::{
     matrix::{linked::LinkedMatrix, sparse::Entries},
@@ -21,7 +25,7 @@ use crate::{
         tape::{Certificate, Equation, Point, Record, Recovery, RecoveryTape, Side},
     },
     problem::Bounds,
-    result::{Phases, ReductionKind, Reductions, RuleId},
+    result::{Phases, ReductionKind, Reductions, RuleId, Size},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -153,6 +157,28 @@ pub(crate) fn shifted(domain: RowDomain, shift: f64) -> Option<RowDomain> {
 }
 
 impl Model {
+    fn size(&self) -> Size {
+        let mut size = Size {
+            variables: self.alive.iter().filter(|&&v| v).count(),
+            p_nonzeros: self.objective.p.nnz(),
+            ..Size::default()
+        };
+        for (i, row) in self.rows.iter().enumerate() {
+            match row {
+                RowDomain::Linear(_) => {
+                    size.linear_rows += 1;
+                    size.a_nonzeros += self.a.row(i).len();
+                }
+                RowDomain::Cone { .. } => {
+                    size.conic_rows += 1;
+                    size.g_nonzeros += self.a.row(i).len();
+                }
+                RowDomain::Deleted => (),
+            }
+        }
+        size
+    }
+
     pub fn set_cones(&mut self, cones: Vec<crate::problem::Cone>) {
         if cones.is_empty() {
             return;
