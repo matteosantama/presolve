@@ -49,6 +49,12 @@ impl Model {
         self.cones[block] = Cone::SecondOrder(rows.len());
         match *rows.as_slice() {
             [head] => self.linear_cone_row(head, upper_bound),
+            [head, ref tail @ ..]
+                if !self.a.row(head).is_empty()
+                    && tail.iter().all(|&i| self.a.row(i).is_empty()) =>
+            {
+                self.linearize_constant_tail(head, tail);
+            }
             [head, tail] => self.linearize_soc(head, tail),
             _ => {}
         }
@@ -177,6 +183,24 @@ impl Model {
             row,
             members,
         });
+    }
+
+    /// With a constant tail z, the only constraint is aᵀx ≤ h − ‖z‖₂.
+    fn linearize_constant_tail(&mut self, head: usize, rows: &[usize]) {
+        let norm = rows.iter().fold(0.0_f64, |r, &i| r.hypot(self.cone_rhs(i)));
+        let upper = self.cone_rhs(head) - norm;
+        // A subnormal norm may not give a unit direction for the dual lift.
+        if !norm.is_normal() || !upper.is_finite() {
+            return;
+        }
+
+        self.linear_cone_row(head, |_| upper_bound(upper));
+        let mut tail = Vec::with_capacity(rows.len());
+        for &i in rows {
+            tail.push((i, self.cone_rhs(i)));
+            self.clear_row(i);
+        }
+        self.record(Record::SocConstantTail { head, tail, norm });
     }
 
     /// A two-dimensional SOC is equivalent to head + tail ≥ 0 and head − tail ≥ 0.

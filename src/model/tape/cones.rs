@@ -93,6 +93,25 @@ impl Replay<'_> {
         }
     }
 
+    pub(super) fn soc_constant_tail(self, head: usize, tail: &[(usize, f64)], norm: f64) {
+        // The head multiplier is unchanged. For a solution or Farkas certificate,
+        // lift λ to (λ, −λ z / ‖z‖₂), preserving stationarity and the dual objective.
+        let y = &mut self.point.y;
+        for &(i, value) in tail {
+            match self.direction {
+                Reduce => y[i] = 0.0,
+                Recover(mode) => {
+                    if mode.dual() {
+                        y[i] = -y[head] * (value / norm);
+                    }
+                    if mode.primal() && !self.slacks.is_empty() {
+                        self.slacks[i] = mode.offset(value);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn soc_to_linear(self, head: usize, tail: usize) {
         if !self.direction.maps_dual() {
             return;

@@ -110,7 +110,7 @@ impl Model {
         self.delete_row(i);
     }
 
-    fn linear_cone_row(&mut self, i: usize, bounds: fn(f64) -> Bounds) {
+    fn linear_cone_row(&mut self, i: usize, bounds: impl FnOnce(f64) -> Bounds) {
         let rhs = self.cone_rhs(i);
         let entries = self.a.row(i).to_vec();
         self.replace_row(i, &entries, RowDomain::Linear(bounds(rhs)));

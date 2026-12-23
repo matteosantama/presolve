@@ -144,6 +144,12 @@ pub(crate) enum Record {
         rhs: f64,
         entries: Entries,
     },
+    /// The head becomes a linear row. Its multiplier determines the tail dual.
+    SocConstantTail {
+        head: usize,
+        tail: Entries,
+        norm: f64,
+    },
     SocToLinear {
         head: usize,
         tail: usize,
@@ -247,7 +253,7 @@ impl Record {
             Self::DoubletonChain { .. } => ReductionKind::DoubletonChain,
             Self::SocAggregated { .. } => ReductionKind::SocAggregated,
             Self::ConeSlack { .. } => ReductionKind::ConeSlack,
-            Self::SocToLinear { .. } => ReductionKind::SocToLinear,
+            Self::SocToLinear { .. } | Self::SocConstantTail { .. } => ReductionKind::SocToLinear,
             Self::SocFace { .. } => ReductionKind::SocFace,
             Self::PsdZeroFace { .. } => ReductionKind::PsdZeroFace,
             Self::RowCombination { .. } => ReductionKind::RowCombination,
@@ -377,6 +383,11 @@ impl Replay<'_> {
                 rhs,
                 ref entries,
             } => self.cone_slack(row, rhs, entries),
+            Record::SocConstantTail {
+                head,
+                ref tail,
+                norm,
+            } => self.soc_constant_tail(head, tail, norm),
             Record::SocToLinear { head, tail } => self.soc_to_linear(head, tail),
             Record::SocFace { head, ref tail } => self.soc_face(head, tail),
             Record::PsdZeroFace { ref rows, order } => self.psd_zero_face(rows, order),

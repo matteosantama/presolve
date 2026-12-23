@@ -448,6 +448,7 @@ qualify. Sources: [cones.rs](src/rules/cones.rs),
 | Second-order cone: negative constant head | Detect infeasibility when the constant head is below `-numerics.feasibility`. |
 | Second-order cone: zero head | Since `0 ≥ ‖z‖₂` forces every tail coordinate to zero, replace the tail by linear equalities and remove the head. |
 | Second-order cone: zero tail coordinates | Remove structurally zero tail coordinates and shrink the cone. |
+| Second-order cone with constant tail | If every tail row is empty, replace `(h − aᵀx, z) ∈ Q` with `aᵀx ≤ h − ‖z‖₂`. |
 | Second-order cone: dimension 1 or 2 | Convert a lone head to nonnegativity. Convert `(t, z)` with `t ≥ |z|` into the two linear inequalities `t + z ≥ 0` and `t - z ≥ 0`. |
 | Rotated second-order cone | Remove structurally zero tail coordinates. If only the two heads remain, replace the cone by their two nonnegativity constraints. |
 | PSD cone: all diagonals structurally zero | PSD then forces every off-diagonal to zero. Replace off-diagonals by linear equalities and remove the diagonal coordinates. |
