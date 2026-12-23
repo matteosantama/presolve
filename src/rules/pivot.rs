@@ -3,8 +3,7 @@
 use crate::{model::Model, problem::Bounds, settings::EqualitySettings};
 
 pub(super) fn stable_pivot(value: f64, largest: f64, relative: f64) -> bool {
-    value.abs() >= largest
-        || (relative > 0.0 && relative < 1.0 && value.abs() / largest >= relative)
+    value.abs() >= largest || (relative < 1.0 && value.abs() / largest >= relative)
 }
 
 #[derive(Clone, Copy)]
@@ -59,7 +58,7 @@ impl Pivot {
     }
 
     pub fn fill_limit(self, model: &Model, row: usize, bounds: Bounds) -> usize {
-        let limit = model.settings.substitution_fill;
+        let limit = model.settings.substitution.max_fill;
         if !model.settings.equalities.preserve_nonzeros {
             return limit;
         }

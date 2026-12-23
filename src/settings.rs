@@ -1,185 +1,159 @@
 //! Rule selection, numerical tolerances, and work limits.
+
 use std::time::Duration;
 
+mod rules;
+pub use rules::Rules;
+
+const DEFAULT_REDUCTION: f64 = 0.05;
+
+/// Configuration shared by all calls to a [`Presolver`](crate::Presolver).
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// Soft budget per presolve call, including model construction and export
-    /// preparation, excluding Presolver initialization. A transaction already
-    /// in progress finishes before the time limit is observed.
+    /// Soft budget per call, including model preparation and result export.
+    /// A transaction in progress can finish after the limit.
     pub time_limit: Duration,
+    /// Execution threads for parallel discovery. One runs serially. Zero lets
+    /// Rayon choose the count when the presolver creates its dedicated pool.
+    pub threads: usize,
     pub rules: Rules,
     pub numerics: Numerics,
-    /// Maximum newly introduced A and P coefficients per substitution.
-    /// Use usize::MAX for unrestricted fill; Hessian growth is a separate policy.
-    /// The default unit-doubleton exception can bypass this gross allocation cap;
-    /// disable allow_unit_doubleton_fill to enforce it for every substitution.
-    pub substitution_fill: usize,
-    /// Allow certified linear unit-slope replacements beyond the gross fill cap.
-    pub allow_unit_doubleton_fill: bool,
-    /// Revisit parallel rows after final reductions without another bound sweep.
+    pub progress: Progress,
+    /// Revisit parallel rows after the final reductions if parallel rows are enabled.
     pub final_parallel_scan: bool,
-    /// Allow substitutions to increase the total number of Hessian nonzeros.
-    pub allow_hessian_growth: bool,
+    pub substitution: SubstitutionSettings,
     pub equalities: EqualitySettings,
-    pub dependencies: DependencySettings,
     pub propagation: PropagationSettings,
     pub dual_propagation: DualPropagationSettings,
     pub dominated_columns: DominatedColumnSettings,
     pub convex_dominance: ConvexDominanceSettings,
     pub bound_shift: BoundShiftSettings,
     pub folding: FoldingSettings,
-    pub progress: Progress,
     pub sparsification: SparsificationSettings,
-    /// Maximum thread count for parallel fingerprinting and sorting: 1 is serial
-    /// (default), 0 lets Rayon select automatically (honoring RAYON_NUM_THREADS).
-    /// Presolver owns the pool, initialized once on construction; small scans
-    /// still run serially. Reductions and postsolve records are applied in
-    /// deterministic serial order. Pool creation failures return InitError.
-    pub threads: usize,
+    pub dependencies: DependencySettings,
 }
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             time_limit: Duration::from_secs(60),
+            threads: 1,
             rules: Rules::default(),
             numerics: Numerics::default(),
-            substitution_fill: 64,
-            allow_unit_doubleton_fill: true,
+            progress: Progress::default(),
             final_parallel_scan: true,
-            allow_hessian_growth: false,
+            substitution: SubstitutionSettings::default(),
             equalities: EqualitySettings::default(),
-            dependencies: DependencySettings::default(),
             propagation: PropagationSettings::default(),
             dual_propagation: DualPropagationSettings::default(),
             dominated_columns: DominatedColumnSettings::default(),
             convex_dominance: ConvexDominanceSettings::default(),
             bound_shift: BoundShiftSettings::default(),
             folding: FoldingSettings::default(),
-            progress: Progress::default(),
             sparsification: SparsificationSettings::default(),
-            threads: 1,
+            dependencies: DependencySettings::default(),
         }
     }
 }
 
-/// Independent switches for rule families.
-#[derive(Clone, Copy, Debug)]
-pub struct Rules {
-    pub fixed_variables: bool,
-    pub empty_columns: bool,
-    /// Minimize a free, row-less column with positive curvature out of the
-    /// objective through its stationarity condition (a Schur complement).
-    pub quadratic_elimination: bool,
-    pub empty_rows: bool,
-    pub dual_fixing: bool,
-    /// Propagate the dual constraints to find directions along which any
-    /// feasible point can slide onto a row side or a variable bound without
-    /// increasing the objective; each direction is verified exactly before the
-    /// reduction is applied. Off by default: one pass costs about 6% of
-    /// presolve time on the benchmark corpora.
-    pub dual_propagation: bool,
-    pub singleton_rows: bool,
-    pub singleton_columns: bool,
-    pub doubleton_equalities: bool,
-    pub short_equalities: bool,
-    /// Eliminate equality pivots whose bounds are implied by the same row.
-    /// Prefer columns with at most two entries, including in long equalities.
-    /// Uses equality pivot/work limits and substitution fill/Hessian policies;
-    /// row and column length caps apply only to columns with more than two entries.
-    /// Enabled by default.
-    pub implied_free_equalities: bool,
-    /// Replace an inequality by a variable bound through an invertible affine
-    /// change of coordinates. Only linear pivot columns are eligible. Off by default.
-    pub bound_shift: bool,
-    /// Compress an LP using exactly verified equitable row/column partitions.
-    /// Recovery lifts primal values and redistributes multipliers over each class.
-    /// Enabled by default; quadratic and conic models are excluded.
-    pub lp_folding: bool,
-    /// Remove columns above a verified one-dimensional lower convex hull.
-    pub convex_dominance: bool,
-    /// Remove exact dependencies in balanced incidence equalities.
-    pub network_equalities: bool,
-    pub equality_dependencies: bool,
-    pub bound_propagation: bool,
-    pub redundant_bounds: bool,
-    pub parallel_rows: bool,
-    pub parallel_columns: bool,
-    /// Fix a linear column whose weight can always be shifted onto another
-    /// column without violating a row or increasing the objective. Off by
-    /// default: the identical-support test costs about 2% of presolve time on
-    /// the benchmark corpora.
-    pub dominated_columns: bool,
-    pub sparsification: bool,
-    /// Structural and constant-block cone rules with finite dual recovery.
-    /// Partial PSD faces that can destroy dual attainment are retained.
-    pub cones: bool,
-}
-impl Rules {
-    pub const fn none() -> Self {
-        Self {
-            fixed_variables: false,
-            empty_columns: false,
-            quadratic_elimination: false,
-            empty_rows: false,
-            dual_fixing: false,
-            dual_propagation: false,
-            singleton_rows: false,
-            singleton_columns: false,
-            doubleton_equalities: false,
-            short_equalities: false,
-            implied_free_equalities: false,
-            bound_shift: false,
-            lp_folding: false,
-            convex_dominance: false,
-            network_equalities: false,
-            equality_dependencies: false,
-            bound_propagation: false,
-            redundant_bounds: false,
-            parallel_rows: false,
-            parallel_columns: false,
-            dominated_columns: false,
-            sparsification: false,
-            cones: false,
+impl Settings {
+    /// Resolve numerical policies once. Work allowances still depend on the
+    /// current matrix and are resolved at the start of each pass.
+    pub(crate) fn normalized(mut self) -> Self {
+        fn nonnegative(value: f64, default: f64) -> f64 {
+            if value.is_finite() && value >= 0.0 {
+                value
+            } else {
+                default
+            }
         }
+
+        fn fraction(value: f64) -> f64 {
+            if value.is_nan() {
+                DEFAULT_REDUCTION
+            } else {
+                value.clamp(0.0, 1.0)
+            }
+        }
+
+        let defaults = Numerics::default();
+        let numerics = &mut self.numerics;
+        numerics.feasibility = nonnegative(numerics.feasibility, defaults.feasibility);
+        numerics.parallel = nonnegative(numerics.parallel, defaults.parallel);
+        if numerics.huge_bound.is_nan() || numerics.huge_bound < 0.0 {
+            numerics.huge_bound = defaults.huge_bound;
+        }
+
+        let defaults = PropagationSettings::default();
+        let propagation = &mut self.propagation;
+        propagation.minimum_relative_gain = nonnegative(
+            propagation.minimum_relative_gain,
+            defaults.minimum_relative_gain,
+        );
+        propagation.minimum_gain_factor = nonnegative(
+            propagation.minimum_gain_factor,
+            defaults.minimum_gain_factor,
+        );
+
+        if let Progress::Nonzeros { minimum_reduction } = &mut self.progress {
+            *minimum_reduction = fraction(*minimum_reduction);
+        }
+        self.convex_dominance.minimum_reduction = fraction(self.convex_dominance.minimum_reduction);
+
+        let pivot = self.equalities.relative_pivot;
+        if !(pivot > 0.0 && pivot <= 1.0) {
+            self.equalities.relative_pivot = EqualitySettings::default().relative_pivot;
+        }
+        if !self.bound_shift.max_ratio.is_finite() || self.bound_shift.max_ratio < 1.0 {
+            self.rules.bound_shift = false;
+            self.bound_shift.max_ratio = BoundShiftSettings::default().max_ratio;
+        }
+        self
+    }
+
+    /// Threshold shared by finite primal and dual bound improvements.
+    pub(crate) fn minimum_gain(&self, old: f64) -> f64 {
+        (self.propagation.minimum_gain_factor * self.numerics.feasibility)
+            .max(self.propagation.minimum_relative_gain * old.abs())
     }
 }
-impl Default for Rules {
+
+/// Fill and growth limits shared by the substitution rules.
+#[derive(Clone, Copy, Debug)]
+pub struct SubstitutionSettings {
+    /// Maximum number of new A and P coefficients per substitution.
+    /// Use `usize::MAX` for unrestricted fill.
+    pub max_fill: usize,
+    /// Exempt linear unit-slope doubletons from the fill cap when they
+    /// strictly reduce the total number of constraint coefficients.
+    pub allow_unit_doubleton_fill: bool,
+    /// Permit a net increase in Hessian nonzeros within the fill cap.
+    pub allow_hessian_growth: bool,
+}
+
+impl Default for SubstitutionSettings {
     fn default() -> Self {
         Self {
-            fixed_variables: true,
-            empty_columns: true,
-            quadratic_elimination: true,
-            empty_rows: true,
-            dual_fixing: true,
-            dual_propagation: false,
-            singleton_rows: true,
-            singleton_columns: true,
-            doubleton_equalities: true,
-            short_equalities: true,
-            implied_free_equalities: true,
-            bound_shift: false,
-            lp_folding: true,
-            convex_dominance: true,
-            network_equalities: true,
-            equality_dependencies: false,
-            bound_propagation: true,
-            redundant_bounds: true,
-            parallel_rows: true,
-            parallel_columns: true,
-            dominated_columns: false,
-            sparsification: true,
-            cones: true,
+            max_fill: 64,
+            allow_unit_doubleton_fill: true,
+            allow_hessian_growth: false,
         }
     }
 }
+
+/// Negative values and NaNs use the corresponding defaults. Only
+/// `huge_bound` accepts positive infinity.
 #[derive(Clone, Copy, Debug)]
 pub struct Numerics {
-    /// Relative feasibility margin. Does not round intervals or cone coordinates
-    /// to zero; geometric rules require exact structural zeros.
+    /// Relative margin for separation checks. Structural zeros remain exact.
     pub feasibility: f64,
+    /// Relative coefficient tolerance for parallel rows and columns.
     pub parallel: f64,
+    /// Propagation skips bounds with absolute value at least this large.
+    /// Use positive infinity to remove the cutoff.
     pub huge_bound: f64,
 }
+
 impl Default for Numerics {
     fn default() -> Self {
         Self {
@@ -190,9 +164,8 @@ impl Default for Numerics {
     }
 }
 
-/// Candidate restrictions for the `short_equalities` rule. The name is retained
-/// for compatibility; raising these limits also enables long equalities.
-/// Numerical pivot screening and bounded alternative attempts are independent of fill.
+/// Pivot screening and work limits for short and implied-free equalities.
+/// Both rules share the fill and growth policy in [`SubstitutionSettings`].
 #[derive(Clone, Copy, Debug)]
 pub struct EqualitySettings {
     /// Minimum pivot magnitude divided by the row maximum. Values outside (0, 1]
@@ -210,9 +183,10 @@ pub struct EqualitySettings {
     /// Limit fill to the entries removed with the equation and pivot column.
     pub preserve_nonzeros: bool,
     /// Default allowance: twice the current constraint nonzeros per short-equality
-    /// pass, or sixteen times for the optional implied-free aggregation pass.
+    /// pass, or sixteen times for the implied-free aggregation pass.
     pub work_limit: WorkLimit,
 }
+
 impl Default for EqualitySettings {
     fn default() -> Self {
         Self {
@@ -239,6 +213,7 @@ pub enum WorkLimit {
     Entries(usize),
     Unlimited,
 }
+
 impl WorkLimit {
     pub(crate) fn resolve(self, default: usize) -> usize {
         match self {
@@ -263,23 +238,6 @@ pub struct PropagationSettings {
     /// Default allowance: max(A nonzeros / 4, 256) across the extra rounds.
     pub work_limit: WorkLimit,
 }
-impl PropagationSettings {
-    /// Replace invalid gain thresholds by their documented defaults.
-    pub(crate) fn sanitized(self) -> Self {
-        let valid = |value: f64, default| {
-            if value.is_finite() && value >= 0.0 {
-                value
-            } else {
-                default
-            }
-        };
-        Self {
-            minimum_relative_gain: valid(self.minimum_relative_gain, 0.01),
-            minimum_gain_factor: valid(self.minimum_gain_factor, 1e4),
-            ..self
-        }
-    }
-}
 
 impl Default for PropagationSettings {
     fn default() -> Self {
@@ -296,17 +254,18 @@ impl Default for PropagationSettings {
 #[derive(Clone, Copy, Debug)]
 pub enum Progress {
     /// Require a strictly larger fractional reduction in A + P nonzeros.
-    /// Values are clamped to [0, 1]; NaN is treated as the default 0.05.
+    /// Values are clamped to `[0, 1]`; NaN is treated as the default 0.05.
     Nonzeros { minimum_reduction: f64 },
     /// Continue after any model edit, including bound changes and substitutions
     /// that increase nonzeros. This does not assert a mathematical fixed point:
     /// rule-specific candidate, numerical, work, and time limits still apply.
     AnyChange,
 }
+
 impl Default for Progress {
     fn default() -> Self {
         Self::Nonzeros {
-            minimum_reduction: 0.05,
+            minimum_reduction: DEFAULT_REDUCTION,
         }
     }
 }
@@ -324,14 +283,15 @@ pub struct DualPropagationSettings {
 pub struct ConvexDominanceSettings {
     /// Require a strictly larger fractional reduction in the current A + P
     /// nonzeros. The default is 0.05 (5%). Zero accepts any nonempty batch.
-    /// Values are clamped to [0, 1]; NaN uses 0.05. This gate is independent
+    /// Values are clamped to `[0, 1]`; NaN uses 0.05. This gate is independent
     /// of Settings::progress and does not guarantee fewer solver iterations.
     pub minimum_reduction: f64,
 }
+
 impl Default for ConvexDominanceSettings {
     fn default() -> Self {
         Self {
-            minimum_reduction: 0.05,
+            minimum_reduction: DEFAULT_REDUCTION,
         }
     }
 }
@@ -362,6 +322,17 @@ pub struct BoundShiftSettings {
     pub work_limit: WorkLimit,
 }
 
+impl Default for BoundShiftSettings {
+    fn default() -> Self {
+        Self {
+            max_fill: 64,
+            max_column_length: 64,
+            max_ratio: 1e4,
+            work_limit: WorkLimit::Default,
+        }
+    }
+}
+
 /// Limits for LP partition refinement and exact verification.
 #[derive(Clone, Copy, Debug)]
 pub struct FoldingSettings {
@@ -370,20 +341,11 @@ pub struct FoldingSettings {
     /// Default allowance: 64 times the constraint nonzeros plus linear scans.
     pub work_limit: WorkLimit,
 }
+
 impl Default for FoldingSettings {
     fn default() -> Self {
         Self {
             max_rounds: 16,
-            work_limit: WorkLimit::Default,
-        }
-    }
-}
-impl Default for BoundShiftSettings {
-    fn default() -> Self {
-        Self {
-            max_fill: 64,
-            max_column_length: 64,
-            max_ratio: 1e4,
             work_limit: WorkLimit::Default,
         }
     }
@@ -397,6 +359,7 @@ pub struct SparsificationSettings {
     /// Default allowance: max(8 * (A nonzeros + bound entries), 1024).
     pub work_limit: WorkLimit,
 }
+
 impl Default for SparsificationSettings {
     fn default() -> Self {
         Self {
@@ -416,6 +379,7 @@ pub struct DependencySettings {
     /// Default: four times the constraint nonzeros, once after ordinary phases.
     pub work_limit: WorkLimit,
 }
+
 impl Default for DependencySettings {
     fn default() -> Self {
         Self {

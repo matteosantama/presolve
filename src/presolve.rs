@@ -42,14 +42,16 @@ impl Default for Presolver {
 }
 
 impl Presolver {
-    /// Configure execution once. A thread count of 1 creates no worker threads;
-    /// 0 lets Rayon choose automatically. Pool creation errors are returned.
+    /// Normalize numerical settings and configure execution once.
+    /// A thread count of 1 creates no worker threads. Zero lets Rayon choose.
+    /// Pool creation errors are returned.
     pub fn new(settings: Settings) -> Result<Self, InitError> {
+        let settings = settings.normalized();
         let executor = Executor::new(settings.threads)?;
         Ok(Self { settings, executor })
     }
 
-    /// Immutable settings used for every call.
+    /// Effective settings after applying the documented defaults and limits.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }

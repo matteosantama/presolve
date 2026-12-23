@@ -3,14 +3,17 @@ use presolve::{
     matrix::CscMatrix,
     postsolve::Solution,
     problem::{Bounds, Constraint, Problem},
-    settings::{EqualitySettings, Progress, Rules, WorkLimit},
+    settings::{EqualitySettings, Progress, Rules, SubstitutionSettings, WorkLimit},
 };
 use std::time::Duration;
 
 fn settings() -> Settings {
     Settings {
-        substitution_fill: usize::MAX,
-        allow_hessian_growth: true,
+        substitution: SubstitutionSettings {
+            max_fill: usize::MAX,
+            allow_hessian_growth: true,
+            ..SubstitutionSettings::default()
+        },
         equalities: EqualitySettings {
             max_row_length: usize::MAX,
             min_column_length: 1,
@@ -146,10 +149,10 @@ fn structural_and_fill_policies_independently_block_the_same_substitution() {
     let p = equation(12, true);
     let mut cases = Vec::new();
     let mut s = settings();
-    s.allow_hessian_growth = false;
+    s.substitution.allow_hessian_growth = false;
     cases.push(s);
     let mut s = settings();
-    s.substitution_fill = 64;
+    s.substitution.max_fill = 64;
     cases.push(s);
     let mut s = settings();
     s.equalities.max_row_length = 8;
@@ -369,7 +372,7 @@ fn alternative_pivots_recover_after_a_fill_rejection() {
         }),
     ];
     let mut options = settings();
-    options.substitution_fill = 1;
+    options.substitution.max_fill = 1;
     options.equalities.max_pivot_attempts = 1;
     let first = Presolver::new(options.clone())
         .unwrap()
@@ -401,7 +404,7 @@ fn candidate_scoring_counts_quadratic_work_and_pivot_screening_is_configurable()
     let mut input = equation(3, false);
     input.p = Some(CscMatrix::from_triplets(3, 3, vec![0], vec![0], vec![1.]).unwrap());
     let mut options = settings();
-    options.allow_hessian_growth = false;
+    options.substitution.allow_hessian_growth = false;
     options.equalities.max_pivot_attempts = 1;
     options.equalities.cost_aware = false;
     assert_eq!(

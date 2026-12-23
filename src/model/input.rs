@@ -77,8 +77,7 @@ impl Model {
             constant: problem.c0,
             scratch: Default::default(),
         };
-        let mut model = Self::from_parts(a, objective, rows, bounds);
-        model.configure(settings, deadline);
+        let mut model = Self::new(a, objective, rows, bounds, settings.clone(), deadline);
         model.set_cones(problem.cones.clone());
 
         // With only linear rows, the arena counts give the size without a scan.

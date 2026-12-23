@@ -195,7 +195,7 @@ impl Model {
             offset,
             &staged.slopes,
             remaining_fill,
-            self.settings.allow_hessian_growth,
+            self.settings.substitution.allow_hessian_growth,
             self.deadline,
         )?;
         for &(j, _) in gradient.terms.iter().chain(&staged.slopes) {

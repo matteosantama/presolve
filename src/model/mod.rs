@@ -29,6 +29,7 @@ use crate::{
     },
     problem::Bounds,
     result::{ReductionKind, Reductions, RuleId, Size},
+    settings::Settings,
 };
 use std::{sync::Arc, time::Instant};
 
@@ -68,8 +69,7 @@ pub(crate) struct Model {
     pub parallel_rows_seen: usize,
     pub parallel_columns_seen: usize,
     pub coupled_fix_seen: usize,
-    /// Run configuration, applied once by `configure`.
-    pub settings: crate::settings::Settings,
+    pub settings: Settings,
     pub dual_scratch: crate::rules::dual_propagation::DualScratch,
     pub dominated_scratch: crate::rules::dominated_columns::DominatedScratch,
     pub equality_stats: crate::result::EqualityStats,
@@ -156,11 +156,23 @@ impl Model {
         self.cones = cones;
     }
 
+    #[cfg(test)]
     pub fn from_parts(
         a: LinkedMatrix,
         objective: Objective,
         rows: Vec<RowDomain>,
         bounds: Vec<Bounds>,
+    ) -> Self {
+        Self::new(a, objective, rows, bounds, Settings::default(), None)
+    }
+
+    fn new(
+        a: LinkedMatrix,
+        objective: Objective,
+        rows: Vec<RowDomain>,
+        bounds: Vec<Bounds>,
+        settings: Settings,
+        deadline: Option<Instant>,
     ) -> Self {
         let n = bounds.len();
         let m = rows.len();
@@ -188,12 +200,12 @@ impl Model {
             parallel_rows_seen: usize::MAX,
             parallel_columns_seen: usize::MAX,
             coupled_fix_seen: usize::MAX,
-            settings: crate::settings::Settings::default(),
+            settings,
             dual_scratch: Default::default(),
             dominated_scratch: Default::default(),
             equality_stats: crate::result::EqualityStats::default(),
             elimination_rejected: vec![0; n],
-            deadline: None,
+            deadline,
             cones: vec![],
             cone_rows: vec![],
             rule: None,
@@ -238,12 +250,6 @@ impl Model {
             self.count(kind);
         }
         self.postsolve.records.push(record);
-    }
-
-    pub fn configure(&mut self, settings: &crate::settings::Settings, deadline: Option<Instant>) {
-        self.settings = settings.clone();
-        self.settings.propagation = settings.propagation.sanitized();
-        self.deadline = deadline;
     }
 
     pub fn equation(&mut self, row: usize) -> Option<Arc<Equation>> {

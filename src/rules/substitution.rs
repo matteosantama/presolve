@@ -173,7 +173,7 @@ impl Model {
 
     pub fn singleton_columns(&mut self) {
         self.enter(RuleId::SingletonColumns);
-        let max_fill = self.settings.substitution_fill;
+        let max_fill = self.settings.substitution.max_fill;
         // A neighbour's bound may make this column implied free without
         // changing its own degree. Inspect each affected row once per round.
         for i in self.queues.changed_activities.take_singleton_round() {
@@ -291,12 +291,14 @@ impl Model {
             // Every new survivor entry replaces a deleted pivot entry. The
             // equality loses at least one entry even if retained for bounds.
             // Unit slope avoids coefficient scaling; linear columns leave P unchanged.
-            let max_fill =
-                if self.settings.allow_unit_doubleton_fill && !quadratic && a.abs() == b.abs() {
-                    usize::MAX
-                } else {
-                    self.settings.substitution_fill
-                };
+            let max_fill = if self.settings.substitution.allow_unit_doubleton_fill
+                && !quadratic
+                && a.abs() == b.abs()
+            {
+                usize::MAX
+            } else {
+                self.settings.substitution.max_fill
+            };
             let remove_j = if quadratic && a.abs() != b.abs() {
                 // LP's integral-ratio preference may repeatedly square an
                 // amplifying factor in P. Use the larger pivot for QPs.
@@ -390,7 +392,7 @@ mod tests {
                         3
                     ],
                 );
-                model.settings.allow_unit_doubleton_fill = enabled;
+                model.settings.substitution.allow_unit_doubleton_fill = enabled;
                 let original = Point {
                     x: vec![-slope, 1.0, 2.0],
                     y: vec![0.0; 131],

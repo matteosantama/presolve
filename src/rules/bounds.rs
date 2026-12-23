@@ -236,28 +236,20 @@ impl Model {
             }
             return Ok(false);
         }
-        // Most calls end here. With `lower <= upper` established, a value
-        // that is not tighter has a nonpositive gain, so the threshold test
-        // below would reject it anyway.
-        if (side == Side::Lower && value <= old.lower)
-            || (side == Side::Upper && value >= old.upper)
-        {
+        let previous = side.value(old);
+        let gain = match side {
+            Side::Lower => value - previous,
+            Side::Upper => previous - value,
+        };
+        if gain <= 0.0 {
             return Ok(false);
         }
-        if propagation && side.value(old).is_finite() && value != opposite {
-            // Skip insignificant finite changes using a relative threshold
-            // and a floor scaled by the configured feasibility tolerance.
-            let gain = match side {
-                Side::Lower => value - old.lower,
-                Side::Upper => old.upper - value,
-            };
-            if gain
-                <= (self.settings.propagation.minimum_gain_factor
-                    * self.settings.numerics.feasibility)
-                    .max(self.settings.propagation.minimum_relative_gain * side.value(old).abs())
-            {
-                return Ok(false);
-            }
+        if propagation
+            && previous.is_finite()
+            && value != opposite
+            && gain <= self.settings.minimum_gain(previous)
+        {
+            return Ok(false);
         }
         let equation = proof(self);
         Ok(self.tighten_bound(j, side, value, equation))

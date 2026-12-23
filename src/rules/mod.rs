@@ -38,12 +38,7 @@ fn significant_progress(policy: Progress, before: usize, after: usize, changed: 
     match policy {
         Progress::AnyChange => changed,
         Progress::Nonzeros { minimum_reduction } => {
-            let threshold = if minimum_reduction.is_nan() {
-                0.05
-            } else {
-                minimum_reduction.clamp(0.0, 1.0)
-            };
-            before > 0 && (after as f64) < (1.0 - threshold) * (before as f64)
+            before > 0 && (after as f64) < (1.0 - minimum_reduction) * (before as f64)
         }
     }
 }

@@ -48,7 +48,7 @@ Empty `variable_bounds` means all variables are free. See
 
 ## Rule catalog
 
-The switch names below are fields of [`settings::Rules`](src/settings.rs).
+The switch names below are fields of [`settings::Rules`](src/settings/rules.rs).
 An enabled rule still checks its structural, numerical, and work limits before
 applying. Several rules can perform the same underlying operation: for example,
 turning off `fixed_variables` does not prevent `empty_columns` or `dual_fixing`
@@ -105,8 +105,8 @@ from all rows but coupled through `P` with `pⱼⱼ > 0` has the closed-form
 minimizer `xⱼ = -(cⱼ + Σₖ pⱼₖ xₖ)/pⱼⱼ`. Substituting this affine expression is
 the Schur complement `P′ = P₋ⱼ - pⱼpⱼᵀ/pⱼⱼ`, `c′ = c₋ⱼ - cⱼpⱼ/pⱼⱼ`, and
 `c₀′ = c₀ - cⱼ²/(2pⱼⱼ)`, applied through the same objective update as the
-equality substitutions and subject to `substitution_fill`; net Hessian growth
-is never permitted, since a chain of such eliminations is a dense
+equality substitutions and subject to `substitution.max_fill`. This rule always
+forbids net Hessian growth because a chain of such eliminations is a dense
 factorization. For example, minimizing `½(x² + 2xy + 3y²) + x` over
 free `x` gives `x = -(1 + y)` and the reduced objective `y² - y - ½`. Postsolve
 evaluates the expression and sets the reduced cost to zero; the eliminated
@@ -232,10 +232,10 @@ c₀′ = c₀ + cᵀd + ½ dᵀP d
 
 Bounds on an eliminated variable that are not proved implied become a linear
 row on the remaining variables. Thus a substitution may remove a column while
-retaining a transformed row. All these rules respect `substitution_fill`, reject
-nonfinite arithmetic, and forbid a net increase in Hessian nonzeros unless
-`allow_hessian_growth` is enabled. `substitution_fill = usize::MAX` removes the
-allocation cap; it does not by itself allow net Hessian growth.
+retaining a transformed row. These rules reject nonfinite arithmetic and limit
+fill according to `substitution.max_fill`. Setting that limit to `usize::MAX`
+removes the cap. Net Hessian growth still requires
+`substitution.allow_hessian_growth` to be enabled.
 See the [substitution rules](src/rules/substitution.rs),
 [constraint updates](src/model/substitution.rs), and [objective updates](src/model/objective.rs).
 
@@ -266,8 +266,8 @@ substitution ratio, then the shorter column. The chosen ratio magnitude must
 lie in `[1e-7, 1e7]`. For a purely linear pair, the other pivot is tried if the
 preferred substitution fails its fill or arithmetic checks.
 
-The default `allow_unit_doubleton_fill` setting permits an exception: when both columns are
-linear and `|a| = |b|`, the gross fill cap does not reject the substitution.
+By default, `substitution.allow_unit_doubleton_fill` exempts a doubleton
+from the gross fill cap when both columns are linear and `|a| = |b|`.
 Each new survivor entry replaces a deleted pivot entry, and deleting the equality
 removes two entries (at least one if its row is retained for bounds). Thus total
 constraint nonzeros strictly decrease, `P` is unchanged, and the substitution
@@ -498,10 +498,10 @@ time budget can still prevent further reductions.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `time_limit` | 60 seconds | Per-call soft budget including model construction and export preparation, excluding `Presolver` initialization; an in-progress transaction can finish before the limit is observed. |
-| `substitution_fill` | `64` | Maximum new constraint and Hessian coefficients per substitution; `usize::MAX` removes the cap. |
-| `allow_unit_doubleton_fill` | `true` | Bypass the gross fill cap for linear unit-slope doubletons that strictly reduce total constraint nonzeros; disable to enforce the cap for every substitution. |
-| `final_parallel_scan` | `true` | Revisit parallel rows after final reductions; also requires `rules.parallel_rows`. |
-| `allow_hessian_growth` | `false` | Permit a net increase in Hessian nonzeros; the fill cap still applies. |
+| `final_parallel_scan` | `true` | Revisit parallel rows after final reductions if `rules.parallel_rows` is enabled. |
+| `substitution.max_fill` | `64` | Maximum new constraint and Hessian coefficients per substitution. Use `usize::MAX` to remove the cap. |
+| `substitution.allow_unit_doubleton_fill` | `true` | Exempt linear unit-slope doubletons that strictly reduce total constraint nonzeros from the fill cap. |
+| `substitution.allow_hessian_growth` | `false` | Permit a net increase in Hessian nonzeros within the fill cap. |
 | `equalities.relative_pivot` | `1.0` | Minimum coefficient magnitude divided by the row maximum; invalid values use 1.0. |
 | `equalities.max_pivot_attempts` | `1` | Maximum alternative transactions per row and pass; 0 disables them. |
 | `equalities.cost_aware` | `false` | Prefer estimated A and P work after free-variable status, instead of column length. |
@@ -518,6 +518,8 @@ time budget can still prevent further reductions.
 | `dual_propagation.work_limit` | `Default` | Column visits in the dual propagation pass; default is four times the constraint nonzeros. |
 | `dominated_columns.general_search` | `false` | Also search from each column's shortest row. |
 | `dominated_columns.work_limit` | `Default` | Candidate visits and merge steps per dominated-column scan; default is twice the constraint nonzeros. |
+| `bound_shift.max_ratio` | `1e4` | Maximum coefficient ratio in either direction. Values below one or nonfinite values disable bound shifting. |
+| `convex_dominance.minimum_reduction` | `0.05` | Minimum fractional nonzero decrease required to apply a convex-dominance batch. |
 | `progress` | `Nonzeros { minimum_reduction: 0.05 }` | Fractional nonzero decrease required to continue, or `AnyChange` to continue after any edit. |
 | `sparsification.allow_auxiliary_variables` | `true` | Allow inequality references that introduce activity variables; `false` uses equality references only. |
 | `sparsification.work_limit` | `Default` | Work allowance per pass; default is `max(8 * (constraint nonzeros + bound entries), 1024)`. |
@@ -525,6 +527,11 @@ time budget can still prevent further reductions.
 | `numerics.feasibility` | `1e-9` | Relative feasibility margin for separation checks; it does not round bounds or cone coordinates to zero. |
 | `numerics.parallel` | `1e-12` | Relative coefficient tolerance for parallel candidates; operations requiring exact relations still enforce them. |
 | `numerics.huge_bound` | `1e7` | Propagation skips candidate bounds with absolute value at least this large. |
+
+`Presolver::new` normalizes the settings once. `Presolver::settings()` returns
+the effective values. Negative or nonfinite tolerances and gain thresholds
+use their defaults. For `numerics.huge_bound`, positive infinity removes the cutoff.
+Reduction fractions are clamped to `[0, 1]`, with NaN falling back to `0.05`.
 
 For propagation to improve an already finite bound, the gain must exceed
 `max(minimum_gain_factor * feasibility, minimum_relative_gain * abs(old_bound))`,
