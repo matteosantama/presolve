@@ -199,6 +199,65 @@ fn shared_norm_splits_duals_and_routes_the_tightest_upper_bound() {
 }
 
 #[test]
+fn shared_budget_recovers_each_radius_with_its_own_coefficient() {
+    // Two copies of the same cones with the second budget term and cost
+    // doubled. The reduced budget is r₁/2 − x₁ + r₂ − 2x₂ ≤ −1.5.
+    let mut p = shared();
+    p.rows[0] = Constraint::Linear(Bounds {
+        lower: f64::NEG_INFINITY,
+        upper: -1.5,
+    });
+    p.rows.extend_from_within(1..);
+    for row in &mut p.rows[10..] {
+        let Constraint::Cone { block, .. } = row else {
+            unreachable!()
+        };
+        *block += 3;
+    }
+    p.cones.extend_from_within(..);
+    p.variable_bounds.extend_from_within(..);
+    p.c.extend([2., 0., -0.8, -6.4]);
+    let mut pointers = p.a.column_pointers().to_vec();
+    let mut rows = p.a.row_indices().to_vec();
+    let mut values = p.a.values().to_vec();
+    for j in 0..4 {
+        for (i, a) in p.a.as_ref().column(j) {
+            rows.push(if i == 0 { 0 } else { i + 9 });
+            values.push(if i == 0 { 2. * a } else { a });
+        }
+        pointers.push(values.len());
+    }
+    p.a = CscMatrix::from_parts(19, 8, pointers, rows, values);
+    let result = presolver().presolve(p);
+    assert_eq!(
+        result
+            .stats
+            .reductions
+            .count(RuleId::Cones, ReductionKind::SharedNorm),
+        2
+    );
+    let Outcome::Reduced(r) = result.outcome else {
+        panic!()
+    };
+    let budget: Vec<_> = (0..6)
+        .flat_map(|j| r.problem.a.as_ref().column(j))
+        .filter_map(|(i, a)| (i == 0).then_some(a))
+        .collect();
+    close(&budget, &[0.5, -1., 1., -2.]);
+    let reduced = Solution {
+        x: [5., 3., 4.].repeat(2),
+        y: vec![-2.],
+        z: vec![-1., 0., 0., -2., 0., 0.],
+        conic_slack: [5., 3., 4.].repeat(2),
+        conic_dual: vec![4., -2.4, -3.2, 8., -4.8, -6.4],
+    };
+    let original = round_trip(&r, &reduced);
+    close(&original.x, &[10., 2.5, 3., 4.].repeat(2));
+    close(&original.conic_dual[3..6], &[1., -0.6, 0.8]);
+    close(&original.conic_dual[12..15], &[2., -1.2, 1.6]);
+}
+
+#[test]
 fn shared_norm_farkas_multiplier_has_no_objective_term() {
     let mut p = shared();
     // q ≤ −½ contradicts q ≥ r/2. In reduced coordinates r/2 ≤ −½.

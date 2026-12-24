@@ -43,13 +43,37 @@ impl Model {
             .filter(|(_, blocks)| blocks.len() >= 3)
             .collect();
         candidates.sort_unstable_by_key(|(_, blocks)| blocks[0]);
+        let mut merges = Vec::new();
+        let mut radii = HashMap::new();
+        let mut external_rows = Vec::new();
         for (columns, blocks) in candidates {
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
                 return;
             }
             if let Some((group, upper)) = self.shared_norm(&blocks) {
-                self.merge_norms(&columns, group, upper);
+                let q = &group.auxiliary;
+                radii.insert(q.column, (group.priced.column, q.factor));
+                external_rows.extend(group.external.iter().map(|&(i, _)| i));
+                merges.push((columns, group, upper));
             }
+        }
+        // Radii belong to disjoint cone groups, but many can share a budget
+        // row. Rewrite each row once, retaining the old coefficients for recovery.
+        external_rows.sort_unstable();
+        external_rows.dedup();
+        for i in external_rows {
+            let mut row = self.a.row(i).to_vec();
+            for (j, a) in &mut row {
+                if let Some(&(r, factor)) = radii.get(j) {
+                    *j = r;
+                    *a *= factor;
+                }
+            }
+            row.sort_unstable_by_key(|e| e.0);
+            self.replace_row(i, &row, self.rows[i]);
+        }
+        for (columns, group, upper) in merges {
+            self.merge_norms(&columns, group, upper);
         }
         for block in 0..self.cones.len() {
             if block.is_multiple_of(256) && self.deadline.is_some_and(|d| Instant::now() >= d) {
@@ -224,13 +248,6 @@ impl Model {
         let q = &group.auxiliary;
         self.objective.c[r] *= group.priced.factor;
         self.set_bounds(r, upper_bound(upper));
-        for &(i, a) in &group.external {
-            let mut row = self.a.row(i).to_vec();
-            let k = row.iter().position(|&(j, _)| j == q.column).unwrap();
-            row[k] = (r, a * q.factor);
-            row.sort_unstable_by_key(|e| e.0);
-            self.replace_row(i, &row, self.rows[i]);
-        }
         for (i, j) in group
             .priced
             .cone
