@@ -67,6 +67,20 @@ fn in_soc(s: &[f64]) {
 }
 
 #[test]
+fn aggregation_moves_a_surviving_hessian_entry() {
+    let mut p = problem();
+    p.p = Some(CscMatrix::from_triplets(5, 5, vec![4], vec![4], vec![1.]).unwrap());
+    let result = Presolver::new(settings()).unwrap().presolve(p);
+    assert!(result.stats.quadratic_changed);
+    let Outcome::Reduced(r) = result.outcome else {
+        panic!()
+    };
+    let hessian = r.problem.p.unwrap();
+    assert_eq!(hessian.columns(), 3);
+    assert_eq!(hessian.get(2, 2), Some(1.));
+}
+
+#[test]
 fn aggregates_soc_direction_and_recovers_primal_dual_solution() {
     let p = problem();
     let Outcome::Reduced(r) = Presolver::new(settings())

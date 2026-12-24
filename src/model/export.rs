@@ -9,13 +9,26 @@ use crate::{
 use std::sync::Arc;
 
 impl Model {
-    pub(crate) fn export(self, input: Input) -> (Outcome, Size) {
+    pub(crate) fn export(self, input: Input) -> (Outcome, Size, bool) {
         if self.revision == 0 {
             let before = input.before;
-            return (Outcome::Unchanged(input.restore(self)), before);
+            return (Outcome::Unchanged(input.restore(self)), before, false);
         }
         let after = self.size();
-        (pack(self, input), after)
+        let survivors = survivors(&self);
+        // Cone reductions can remove variables without editing P's entries.
+        let quadratic_changed = if input.p.is_some() {
+            self.objective.p.revision != 0
+                || !survivors
+                    .columns
+                    .iter()
+                    .copied()
+                    .eq(0..input.before.variables)
+        } else {
+            self.objective.p.nnz() != 0
+        };
+        let outcome = pack(self, input, survivors, quadratic_changed);
+        (outcome, after, quadratic_changed)
     }
 }
 
@@ -91,27 +104,20 @@ fn compact_problem(
     original_p: Option<CscMatrix>,
     coordinates: &Coordinates,
     cones: Vec<Cone>,
-    before: Size,
+    quadratic_changed: bool,
 ) -> Problem {
     let compact_to_stable_columns = &coordinates.compact_to_stable_columns;
     let stable_to_compact_columns = inverse(compact_to_stable_columns, model.alive.len());
     let n = compact_to_stable_columns.len();
-    let p = if model.objective.p.revision == 0
-        && compact_to_stable_columns
-            .iter()
-            .copied()
-            .eq(0..before.variables)
-    {
+    let p = if !quadratic_changed {
         original_p
-    } else if original_p.is_some() || model.objective.p.nnz() != 0 {
+    } else {
         Some(
             model
                 .objective
                 .p
                 .pack_upper(compact_to_stable_columns, &stable_to_compact_columns),
         )
-    } else {
-        None
     };
     let mut c = model.objective.c;
     let mut bounds = model.bounds;
@@ -160,8 +166,7 @@ fn compact_problem(
     }
 }
 
-fn pack(mut model: Model, input: Input) -> Outcome {
-    let survivors = survivors(&model);
+fn pack(mut model: Model, input: Input, survivors: Survivors, quadratic_changed: bool) -> Outcome {
     let (postsolve, cones) = build_postsolve(
         &mut model,
         (input.linear, input.conic),
@@ -181,7 +186,7 @@ fn pack(mut model: Model, input: Input) -> Outcome {
             conic_slack: &[],
         }));
     }
-    let problem = compact_problem(model, input.p, coordinates, cones, input.before);
+    let problem = compact_problem(model, input.p, coordinates, cones, quadratic_changed);
     Outcome::Reduced(Box::new(ReducedProblem { problem, postsolve }))
 }
 
@@ -208,9 +213,10 @@ mod tests {
         let (mut model, input) = Model::prepare(problem, &Settings::default(), None);
         assert!(model.fix(0, 1.));
         model.add_variable(Bounds::FREE);
-        let (Outcome::Reduced(r), _) = model.export(input) else {
+        let (Outcome::Reduced(r), _, quadratic_changed) = model.export(input) else {
             panic!()
         };
+        assert!(quadratic_changed);
         let p = r.problem.p.as_ref().unwrap().as_ref();
         assert_eq!(p.column(0).collect::<Vec<_>>(), [(0, 3.)]);
         assert_eq!(p.column(1).count(), 0);

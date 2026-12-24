@@ -170,6 +170,36 @@ fn residual_epigraph_composition() {
     assert_eq!(warm.z, s.z);
 }
 #[test]
+fn residual_keeps_the_square_when_expansion_would_be_indefinite() {
+    // Rounding (1 + 2⁻²⁸)² down makes the 2×2 Hessian indefinite.
+    let mut p = residual();
+    p.a.values_mut()[..2].copy_from_slice(&[-1., -(1. + 2_f64.powi(-28))]);
+    let r = reduce(p, true);
+    assert_eq!(r.problem.variable_count(), 3);
+    assert_eq!(r.problem.rows, [Constraint::Linear(Bounds::fixed(0.))]);
+    assert_eq!(r.problem.p.unwrap().values(), [2.]);
+}
+
+#[test]
+fn residual_can_round_with_independent_diagonal_curvature() {
+    // As in chainsing, the y² term makes the expanded block positive definite.
+    let mut p = residual();
+    p.cones[0] = Cone::RotatedSecondOrder(4);
+    p.rows.push(Constraint::Cone { rhs: 0., block: 0 });
+    p.a = CscMatrix::from_triplets(
+        5,
+        4,
+        vec![0, 0, 0, 2, 3, 4],
+        vec![0, 1, 2, 3, 2, 1],
+        vec![-1., -(1. + 2_f64.powi(-28)), 1., -1., -1., -1.],
+    )
+    .unwrap();
+    let r = reduce(p, true);
+    assert_eq!(r.problem.variable_count(), 2);
+    assert!(r.problem.rows.is_empty());
+}
+
+#[test]
 fn residual_homogeneous_maps() {
     let mut p = residual();
     p.c[0] = -5.;

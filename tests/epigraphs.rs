@@ -132,6 +132,18 @@ fn shared() -> Problem {
 }
 
 #[test]
+fn shared_norm_invalidates_an_explicit_empty_hessian() {
+    let mut p = shared();
+    p.p = Some(CscMatrix::zeros(4, 4).unwrap());
+    let result = presolver().presolve(p);
+    assert!(result.stats.quadratic_changed);
+    let Outcome::Reduced(r) = result.outcome else {
+        panic!()
+    };
+    assert_eq!(r.problem.p.unwrap().columns(), 3);
+}
+
+#[test]
 fn shared_norm_splits_duals_and_routes_the_tightest_upper_bound() {
     for bounded in [false, true] {
         let mut p = shared();

@@ -92,8 +92,9 @@ fn finish(mut model: Model, input: Input, run: rules::Run, start: Instant) -> Pr
     let outcome = match terminal {
         Some(outcome) => outcome,
         None => {
-            let (outcome, after) = model.export(input);
+            let (outcome, after, quadratic_changed) = model.export(input);
             stats.after = Some(after);
+            stats.quadratic_changed = quadratic_changed;
             outcome
         }
     };

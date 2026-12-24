@@ -193,6 +193,11 @@ impl Model {
         if !norm.is_normal() || !upper.is_finite() {
             return;
         }
+        // Each hypot can contribute roundoff. Near cancellation, even the
+        // sign of the bound can be lost before singleton-row scaling.
+        if rows.len() > 1 && upper.abs() <= rows.len() as f64 * f64::EPSILON * norm {
+            return;
+        }
 
         self.linear_cone_row(head, |_| upper_bound(upper));
         let mut tail = Vec::with_capacity(rows.len());

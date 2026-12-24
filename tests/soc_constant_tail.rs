@@ -96,6 +96,29 @@ fn conflicting_lower_bound_lifts_a_farkas_certificate() {
 }
 
 #[test]
+fn nearly_cancelling_head_and_tail_keep_the_cone() {
+    // ‖(2, 2, 1)‖ = 3. Dividing a rounded negative bound by 1e−7
+    // used to make the feasible boundary point x = 0 look infeasible.
+    for z in [[2., 2., 1.], [2., 1., 2.], [1., 2., 2.]] {
+        for scale in [1.0, 2.0_f64.powi(23)] {
+            let h = 3.0 * scale;
+            for head in [h.next_down(), h, h.next_up()] {
+                let mut p = problem(head, &z.map(|v| v * scale));
+                p.a.values_mut()[0] = 1e-7;
+                p.variable_bounds = vec![Bounds {
+                    lower: 0.,
+                    upper: f64::INFINITY,
+                }];
+                assert!(matches!(
+                    Presolver::default().presolve(p).outcome,
+                    Outcome::Unchanged(_)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
 fn constant_tail_uses_a_scaled_norm_and_skips_unrepresentable_bounds() {
     let solver = cones_only();
     let Outcome::Reduced(r) = solver.presolve(problem(0., &[3e200, 4e200])).outcome else {

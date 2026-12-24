@@ -42,8 +42,9 @@ pub struct Stats {
     /// None when presolve stops on a certificate before producing a problem.
     pub after: Option<Size>,
     pub parallel_comparisons: usize,
-    /// Whether Hessian coefficients or variable coordinates changed. A caller
-    /// retaining its original matrix can reuse it when this is false.
+    /// Whether the reduced problem needs a different Hessian. An explicit
+    /// matrix must also match the surviving columns. An absent Hessian can
+    /// be reused as long as the reduced objective remains linear.
     pub quadratic_changed: bool,
     pub reductions: Reductions,
     pub phases: Phases,
