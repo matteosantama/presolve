@@ -24,19 +24,19 @@ data="$head/benchmark/data"
 summary="$out/summary.md"
 : > "$summary"
 
-# Build a tree's benchmark binary and print its path.
-build() {
-    CARGO_TARGET_DIR="$1/target" cargo build --release --locked -p benchmark \
-        --manifest-path "$1/Cargo.toml" >&2
-    echo "$1/target/release/benchmark"
-}
+for side in head base; do
+    tree=${!side}
+    if ! CARGO_TARGET_DIR="$tree/target" cargo build --release --locked -p benchmark \
+        --manifest-path "$tree/Cargo.toml" >&2; then
+        echo "The $side tree's benchmark crate failed to build." | tee -a "$summary" >&2
+        exit 2
+    fi
+done
 
-head_bin=$(build "$head") || exit 2
-if ! base_bin=$(build "$base"); then
-    echo "The base tree's benchmark crate failed to build." | tee -a "$summary" >&2
-    exit 2
-fi
-if ! "$base_bin" snapshot --help 2>/dev/null | grep -q -- '--out'; then
+head_bin="$head/target/release/benchmark"
+base_bin="$base/target/release/benchmark"
+base_help=$("$base_bin" --help) || exit 2
+if ! grep -Eq '^[[:space:]]+snapshot([[:space:]]|$)' <<< "$base_help"; then
     echo "The base tree has no snapshot command, so there is nothing to compare." \
         | tee -a "$summary" >&2
     exit 3
@@ -51,5 +51,7 @@ done
 compare=("$head_bin" compare "$out/base.jsonl" "$out/head.jsonl")
 status=0
 "${compare[@]}" --format markdown > "$summary" || status=$?
-"${compare[@]}" --max-rows 20
+[ "$status" -le 1 ] || exit 2
+"${compare[@]}" --max-rows 20 || status=$?
+[ "$status" -le 1 ] || exit 2
 exit "$status"

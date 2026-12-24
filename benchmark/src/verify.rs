@@ -65,7 +65,7 @@ fn signed(check: &str) -> bool {
     matches!(check, "certificate_value" | "ray_objective")
 }
 
-/// Measures that calibrate the tolerance but never fail an answer.
+/// Finite values of these measures only calibrate the tolerance.
 fn informational(check: &str) -> bool {
     check == "duality_gap"
 }
@@ -162,7 +162,7 @@ impl Record {
         self.tolerance = self.tolerance.max(tolerance);
         for (check, value) in measures {
             let tolerance = if signed(check) { -BASE } else { tolerance };
-            if !informational(check) && (value.is_nan() || value > tolerance) {
+            if !value.is_finite() || (!informational(check) && value > tolerance) {
                 self.failures.push(Failure {
                     check,
                     value: Some(value),
@@ -258,27 +258,23 @@ fn summary(reference: &Reference, model: &Model) -> Solve {
 /// checks within `FACTOR * BASE`, since Clarabel can stop on a direction
 /// that only looks like one in its scaled space.
 fn own_checks(model: &Model, answer: &Answer) -> (Measures, bool) {
-    let certificate = |m: Measures| {
-        let trusted = m.iter().all(|(check, &v)| {
-            if signed(check) {
-                v <= -BASE
-            } else {
-                v <= FACTOR * BASE
-            }
-        });
-        (m, trusted)
+    let measures = match answer {
+        Answer::Optimal(s) => model.optimality(s),
+        Answer::Infeasible(c) => model.farkas(c),
+        Answer::Unbounded(d) => model.ray(d),
+        Answer::Unknown => return (Measures::new(), false),
     };
-    match answer {
-        Answer::Optimal(s) => (model.optimality(s), true),
-        Answer::Infeasible(c) => certificate(model.farkas(c)),
-        Answer::Unbounded(d) => certificate(model.ray(d)),
-        Answer::Unknown => (Measures::new(), false),
-    }
+    let usable = measures.iter().all(|(check, &value)| {
+        let limit = if signed(check) { -BASE } else { FACTOR * BASE };
+        value.is_finite() && (matches!(answer, Answer::Optimal(_)) || value <= limit)
+    });
+    (measures, usable)
 }
 
 fn unusable(problem: &str, solve: &Reference) -> String {
     match solve.result {
         Answer::Unknown => format!("{problem}: {}", solve.status),
+        Answer::Optimal(_) => format!("{problem}: invalid solution or nonfinite residual"),
         _ => format!("{problem}: {} certificate fails its checks", solve.status),
     }
 }
@@ -363,7 +359,11 @@ fn verify_at(
                 if !usable {
                     r.inconclusive(unusable("original", &reference));
                 }
-                let objective = r.original.as_ref().and_then(|o| o.objective);
+                let objective = r
+                    .original
+                    .as_ref()
+                    .and_then(|o| o.objective)
+                    .filter(|_| usable);
                 (Kind::of(&reference.result).filter(|_| usable), objective)
             }
         };
@@ -389,9 +389,14 @@ fn verify_at(
         if let Some(f) = reference_objective {
             let value = model.objective(&solution.x);
             let error = relative(value, f);
-            let feasible = ["primal_rows", "primal_bounds", "primal_cones"]
-                .iter()
-                .all(|k| r.checks.get(k).is_none_or(|&v| v <= tolerance));
+            let feasible = [
+                "primal_rows",
+                "primal_bounds",
+                "primal_slack",
+                "primal_cones",
+            ]
+            .iter()
+            .all(|k| r.checks.get(k).is_none_or(|&v| v <= tolerance));
             if error > objective && value < f && feasible {
                 r.checks.insert("objective", error);
                 r.inconclusive(format!(
@@ -782,6 +787,41 @@ mod tests {
         assert_eq!(flipped.verdict, Verdict::Fail, "{flipped:?}");
         let failed = |check| flipped.failures.iter().any(|f| f.check == check);
         assert!(failed("stationarity"), "{flipped:?}");
+    }
+
+    #[test]
+    fn malformed_solutions_fail_before_evaluating_residuals() {
+        let check = |corrupt: fn(&mut Solution)| {
+            let record = verify_with(lp(), &presolver(), 10.0, &corrupt);
+            assert_eq!(record.verdict, Verdict::Fail, "{record:?}");
+            assert!(record.checks.contains_key("invalid_solution"));
+        };
+        check(|s| s.z[0] = f64::NAN);
+        check(|s| s.y[0] = f64::INFINITY);
+        check(|s| s.x.push(0.0));
+        check(|s| s.z.clear());
+    }
+
+    #[test]
+    fn verify_the_returned_conic_slack() {
+        // x = 1 and 2x + s = 3. Both 1 and 2 are in the cone. Only 1 fits.
+        let mut p = problem(&[0.], None, &[(&[2.], Bounds::FREE)], &[Bounds::fixed(1.)]);
+        p.rows[0] = Constraint::Cone { block: 0, rhs: 3. };
+        p.cones.push(presolve::problem::Cone::Nonnegative(1));
+        let check = |s| verify_with(p.clone(), &presolver(), 10.0, &|v| v.conic_slack[0] = s);
+        let valid = verify(p.clone(), &presolver(), 10.0);
+        assert_eq!(valid.verdict, Verdict::Pass, "{valid:?}");
+        let inconsistent = check(2.);
+        assert_eq!(inconsistent.verdict, Verdict::Fail, "{inconsistent:?}");
+        assert!(inconsistent.checks["primal_slack"] > BASE);
+        assert_eq!(inconsistent.checks["primal_cones"], 0.);
+        assert!(check(-42.).checks["primal_cones"] > BASE);
+        assert_eq!(check(f64::NAN).verdict, Verdict::Fail);
+        let corrupted = verify_with(p.clone(), &presolver(), 10.0, &|v| {
+            v.conic_slack[0] = 2.;
+            v.conic_dual[0] = 1.;
+        });
+        assert_eq!(corrupted.checks["complementarity"], 2.0 / p.c0);
     }
 
     #[test]

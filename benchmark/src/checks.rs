@@ -1,12 +1,15 @@
 //! Relative violations of optimality and certificate conditions for native
-//! points of a native problem. Every measure is zero for an exact answer.
+//! points of a native problem. A nonfinite or incorrectly sized vector
+//! produces an infinite violation before any residuals are evaluated.
 //!
 //! With `A` the linear rows, `G` the conic rows, `u` the row multipliers
-//! (`y` on linear rows, `-w` on conic rows) and `s = h - Gx` the conic slack:
+//! (`y` on linear rows, `-w` on conic rows) and `s` the supplied conic slack:
 //!
 //! - `primal_rows`, `primal_bounds`: the largest bound violation of a linear
 //!   row or variable, over `max(1, |bound|, Σⱼ|aᵢⱼxⱼ|)` (rows) or
 //!   `max(1, |bound|)` (variables);
+//! - `primal_slack`: the largest `|Gᵢx + sᵢ - hᵢ|` over
+//!   `max(1, |hᵢ|, |sᵢ|, Σⱼ|gᵢⱼxⱼ|)`;
 //! - `primal_cones`: the largest distance of a block of `s` from its cone,
 //!   over `max(1, ‖s‖∞)` for zero, nonnegative and second-order cones;
 //! - `stationarity`: the largest entry of `Px + c - Aᵀy - z + Gᵀw`, each over
@@ -52,6 +55,10 @@ pub struct Model<'a> {
 
 fn max_abs(v: &[f64]) -> f64 {
     v.iter().fold(0.0, |m, x| m.max(x.abs()))
+}
+
+fn valid(v: &[f64], len: usize) -> bool {
+    v.len() == len && v.iter().all(|x| x.is_finite())
 }
 
 /// Violation of `bounds` by `value`, with the magnitude of the violated side.
@@ -131,8 +138,17 @@ impl<'a> Model<'a> {
         }
     }
 
+    fn valid_dual(&self, y: &[f64], z: &[f64], w: &[f64]) -> bool {
+        valid(y, self.linear.len())
+            && valid(z, self.problem.variable_count())
+            && valid(w, self.conic.len())
+    }
+
     /// `½xᵀPx + cᵀx + c0`.
     pub fn objective(&self, x: &[f64]) -> f64 {
+        if x.len() != self.problem.variable_count() {
+            return f64::NAN;
+        }
         let px = self.hessian(x);
         let quadratic: f64 = px.iter().zip(x).map(|(a, b)| a * b).sum();
         let linear: f64 = self.problem.c.iter().zip(x).map(|(a, b)| a * b).sum();
@@ -202,8 +218,9 @@ impl<'a> Model<'a> {
         scratch.extend(positions.iter().map(|&k| values[k]));
     }
 
-    /// Row and bound violations of `x`, and the conic slack `h - Gx`.
-    fn primal_into(&self, x: &[f64], out: &mut Measures) -> Vec<f64> {
+    /// Check feasibility and return row activities for complementarity.
+    /// Only the feasible point accompanying a ray lacks explicit slacks.
+    fn primal_into(&self, x: &[f64], slack: Option<&[f64]>, out: &mut Measures) -> Vec<f64> {
         let (activity, size) = self.activity(x);
         let rows = (0..self.linear.len())
             .map(|k| {
@@ -220,29 +237,46 @@ impl<'a> Model<'a> {
                 v / side.max(1.0)
             })
             .fold(0.0, f64::max);
-        let slack: Vec<f64> = (0..self.conic.len())
-            .map(|k| self.rhs(k) - activity[self.conic[k]])
-            .collect();
         out.insert("primal_rows", rows);
         out.insert("primal_bounds", bounds);
         if !self.conic.is_empty() {
+            if let Some(s) = slack {
+                let error = self
+                    .conic
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &i)| {
+                        let h = self.rhs(k);
+                        let scale = size[i].max(h.abs()).max(s[k].abs()).max(1.0);
+                        (activity[i] - h + s[k]).abs() / scale
+                    })
+                    .fold(0.0, f64::max);
+                out.insert("primal_slack", error);
+            }
             let mut scratch = Vec::new();
             let mut worst = 0.0_f64;
             for (cone, positions) in &self.blocks {
-                self.block(positions, &slack, &mut scratch);
+                scratch.clear();
+                scratch.extend(positions.iter().map(|&k| match slack {
+                    Some(s) => s[k],
+                    None => self.rhs(k) - activity[self.conic[k]],
+                }));
                 if let Some(d) = cone_distance(*cone, &scratch, false) {
                     worst = worst.max(d / max_abs(&scratch).max(1.0));
                 }
             }
             out.insert("primal_cones", worst);
         }
-        slack
+        activity
     }
 
     /// Feasibility of `x` alone.
     pub fn primal(&self, x: &[f64]) -> Measures {
+        if !valid(x, self.problem.variable_count()) {
+            return Measures::from([("invalid_point", f64::INFINITY)]);
+        }
         let mut out = Measures::new();
-        self.primal_into(x, &mut out);
+        self.primal_into(x, None, &mut out);
         out
     }
 
@@ -274,8 +308,14 @@ impl<'a> Model<'a> {
 
     /// All optimality measures of a primal-dual point.
     pub fn optimality(&self, s: &Solution) -> Measures {
+        if !valid(&s.x, self.problem.variable_count())
+            || !self.valid_dual(&s.y, &s.z, &s.conic_dual)
+            || !valid(&s.conic_slack, self.conic.len())
+        {
+            return Measures::from([("invalid_solution", f64::INFINITY)]);
+        }
         let mut out = Measures::new();
-        let slack = self.primal_into(&s.x, &mut out);
+        let activity = self.primal_into(&s.x, Some(&s.conic_slack), &mut out);
         let px = self.hessian(&s.x);
         let u = self.row_multipliers(&s.y, &s.conic_dual);
         let (atu, atu_size) = self.transpose(&u);
@@ -298,7 +338,6 @@ impl<'a> Model<'a> {
         out.insert("stationarity", residual);
         out.insert("dual_signs", self.signs(&s.y, &s.z, &s.conic_dual));
         out.insert("dual_feasibility", infeasibility);
-        let (activity, _) = self.activity(&s.x);
         let mut gap = 0.0;
         for (k, &m) in s.y.iter().enumerate() {
             if let Some((side, false)) = side(self.row_bounds(k), m) {
@@ -310,11 +349,12 @@ impl<'a> Model<'a> {
                 gap += (m * (s.x[j] - side)).abs();
             }
         }
-        let (mut a, mut b) = (Vec::new(), Vec::new());
         for (_, positions) in &self.blocks {
-            self.block(positions, &slack, &mut a);
-            self.block(positions, &s.conic_dual, &mut b);
-            gap += a.iter().zip(&b).map(|(p, q)| p * q).sum::<f64>().abs();
+            gap += positions
+                .iter()
+                .map(|&k| s.conic_slack[k] * s.conic_dual[k])
+                .sum::<f64>()
+                .abs();
         }
         let objective = self.objective(&s.x);
         out.insert("complementarity", gap / objective.abs().max(1.0));
@@ -354,6 +394,9 @@ impl<'a> Model<'a> {
 
     /// Measures of a Farkas certificate.
     pub fn farkas(&self, c: &PrimalCertificate) -> Measures {
+        if !self.valid_dual(&c.y, &c.z, &c.conic_dual) {
+            return Measures::from([("invalid_certificate", f64::INFINITY)]);
+        }
         let mut out = Measures::new();
         out.insert("certificate_signs", self.signs(&c.y, &c.z, &c.conic_dual));
         let (value, size) = self.side_sum(&c.y, &c.z, &c.conic_dual);
@@ -380,6 +423,9 @@ impl<'a> Model<'a> {
 
     /// Measures of a recession direction.
     pub fn ray(&self, d: &[f64]) -> Measures {
+        if !valid(d, self.problem.variable_count()) {
+            return Measures::from([("invalid_ray", f64::INFINITY)]);
+        }
         let mut out = Measures::new();
         let norm = max_abs(d);
         let d: Vec<f64> = d.iter().map(|v| v / norm.max(f64::MIN_POSITIVE)).collect();
