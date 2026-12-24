@@ -2,7 +2,7 @@
 // Modified for this library; copyright and attribution notices are in NOTICE.
 //! Linear row and bound transformations.
 
-use super::{Direction::*, Equation, Point, Recovery, Replay, Side};
+use super::{Direction::*, Equation, Point, Replay, Side};
 use crate::matrix::sparse::Entries;
 
 /// Move the multiplier `z` of `column` onto the saved row, whose columns
@@ -14,10 +14,6 @@ fn move_to_row(point: &mut Point, column: usize, equation: &Equation, z: f64) {
         point.z[j] -= a * theta;
     }
     point.z[column] = 0.0;
-}
-
-fn active(x: f64, bound: f64) -> bool {
-    bound.is_finite() && (x - bound).abs() <= 1e-8 * (1.0 + x.abs().max(bound.abs()))
 }
 
 impl Replay<'_> {
@@ -71,27 +67,16 @@ impl Replay<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn tightened_bound(self, column: usize, equation: &Equation, side: Side, old: f64) {
-        let p = self.point;
-        match self.direction {
-            Reduce => {
-                if equation.entries.len() == 1 {
-                    p.z[column] += equation.coefficient(column) * p.y[equation.row];
-                    p.y[equation.row] = 0.0;
-                }
+    pub(super) fn tightened_bound(self, column: usize, equation: &Equation, side: Side) {
+        if let Reduce = self.direction {
+            if equation.entries.len() == 1 {
+                let p = self.point;
+                p.z[column] += equation.coefficient(column) * p.y[equation.row];
+                p.y[equation.row] = 0.0;
             }
-            Recover(mode) => {
-                let z = p.z[column];
-                if !mode.dual() || !side.used(z) {
-                    return;
-                }
-                if mode == Recovery::Solution && active(p.x[column], old) {
-                    return;
-                }
-                // Interior-point iterates can have nonzero multipliers away
-                // from a bound. Transfer those too to preserve stationarity.
-                move_to_row(p, column, equation, z);
-            }
+        } else {
+            // Reverse replay encounters the tightest side first.
+            self.implied_side(column, equation, side);
         }
     }
 

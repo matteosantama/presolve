@@ -5,6 +5,7 @@
 
 use crate::result::RuleId;
 use crate::{
+    arithmetic::{equal_products, exact_product},
     executor::Executor,
     model::tape::{Certificate, Record, Side},
     model::{Model, RowDomain},
@@ -76,8 +77,8 @@ fn packed((support, coefficients): (u32, u32)) -> u64 {
     (u64::from(support) << 32) | u64::from(coefficients)
 }
 
-/// Returns A_base / A_other, plus whether equality is exact in floating-point
-/// arithmetic. The latter is required before two inequalities become equality.
+/// Prove proportionality and report whether the ratio itself is representable.
+/// A rounded ratio such as 1/3 can still relate two rows exactly.
 #[inline]
 fn proportional<const AXIS: usize>(
     base: crate::matrix::linked::View<'_, AXIS>,
@@ -87,11 +88,13 @@ fn proportional<const AXIS: usize>(
     if base.is_empty() || base.len() != other.len() {
         return None;
     }
-    let ratio = base.iter().next().unwrap().1 / other.iter().next().unwrap().1;
+    let a0 = base.iter().next()?.1;
+    let b0 = other.iter().next()?.1;
+    let ratio = a0 / b0;
     if !ratio.is_finite() || ratio == 0.0 {
         return None;
     }
-    let mut exact = true;
+    let exact = exact_product(ratio, b0) == Some(a0);
     for ((j, a), (k, b)) in base.iter().zip(other) {
         let scaled = ratio * b;
         if j != k
@@ -100,7 +103,15 @@ fn proportional<const AXIS: usize>(
         {
             return None;
         }
-        exact &= a == scaled;
+        // A rounded multiplication can hide a nonzero determinant.
+        let matches = if exact {
+            exact_product(ratio, b) == Some(a)
+        } else {
+            equal_products(a, b0, b, a0)
+        };
+        if !matches {
+            return None;
+        }
     }
     Some((ratio, exact))
 }
@@ -267,7 +278,23 @@ impl Model {
         };
         let lower = ratio * cl;
         let upper = ratio * cu;
-        if (cl.is_finite() && !lower.is_finite()) || (cu.is_finite() && !upper.is_finite()) {
+        // A rounded side can tighten an equality or create a false conflict.
+        let scale_exact = |side: f64, scaled: f64| {
+            if side.is_infinite() {
+                return true;
+            }
+            if !scaled.is_finite() {
+                return false;
+            }
+            if exact {
+                exact_product(ratio, side) == Some(scaled)
+            } else {
+                let a = self.a.row(base).iter().next().unwrap().1;
+                let b = self.a.row(other).iter().next().unwrap().1;
+                equal_products(scaled, b, side, a)
+            }
+        };
+        if !scale_exact(cl, lower) || !scale_exact(cu, upper) {
             return Ok(false);
         }
         let intersection = Bounds {
@@ -285,9 +312,6 @@ impl Model {
             }
             let sign = if b.lower > upper { 1.0 } else { -1.0 };
             return Err(self.primal_certificate([(base, sign), (other, -ratio * sign)], []));
-        }
-        if intersection.equality() && !b.equality() && !exact {
-            return Ok(false);
         }
         if intersection.lower > b.lower {
             self.tighten_row(base, other, ratio, Side::Lower, intersection.lower);
@@ -364,10 +388,18 @@ impl Model {
                     ) else {
                         continue;
                     };
-                    // An approximate null direction can have quadratic cost
-                    // at large x. Require exact A and P relations for aggregation
-                    // and objective-dominance certificates in the QP port.
-                    if !exact || !self.objective.parallel_curvature(j, k, ratio, 0.0) {
+                    // If the ratio rounds (e.g. 1/3), try aggregating in the
+                    // opposite direction. A successful merge removes j.
+                    if !exact {
+                        if let Some((reverse, true)) =
+                            proportional(self.a.column(j), self.a.column(k), 0.0)
+                            && self.aggregate(k, j, reverse, 0.0)
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    if !self.objective.parallel_curvature(j, k, ratio, 0.0) {
                         continue;
                     }
                     if self.aggregate(j, k, ratio, 0.0) {

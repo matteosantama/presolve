@@ -215,7 +215,6 @@ pub(crate) enum Record {
         column: usize,
         equation: Arc<Equation>,
         side: Side,
-        old: f64,
     },
     TightenedRow {
         row: usize,
@@ -451,8 +450,7 @@ impl Replay<'_> {
                 column,
                 ref equation,
                 side,
-                old,
-            } => self.tightened_bound(column, equation, side, old),
+            } => self.tightened_bound(column, equation, side),
             Record::TightenedRow {
                 row,
                 source,

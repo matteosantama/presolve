@@ -238,7 +238,6 @@ impl Model {
             column,
             equation,
             side,
-            old,
         });
         self.set_bounds(column, bounds);
         true

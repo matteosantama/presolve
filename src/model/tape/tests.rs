@@ -11,7 +11,6 @@ fn inactive_bound_multipliers_are_transferred_for_interior_point_iterates() {
             Record::TightenedBound {
                 column: 1,
                 side: Side::Upper,
-                old: f64::INFINITY,
                 equation: Arc::new(Equation {
                     row: 1,
                     entries: vec![(1, -2.0)],
@@ -25,7 +24,6 @@ fn inactive_bound_multipliers_are_transferred_for_interior_point_iterates() {
             Record::TightenedBound {
                 column: 0,
                 side: Side::Lower,
-                old: f64::NEG_INFINITY,
                 equation: Arc::new(Equation {
                     row: 0,
                     entries: vec![(0, 1.0), (1, 2.0)],
@@ -93,7 +91,6 @@ fn propagated_bounds_restore_farkas_multipliers_without_a_primal_point() {
         records: vec![Record::TightenedBound {
             column: 0,
             side: Side::Lower,
-            old: f64::NEG_INFINITY,
             equation: Arc::new(Equation {
                 row: 0,
                 entries: vec![(0, 1.0), (1, 2.0)],

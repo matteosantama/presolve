@@ -1,7 +1,7 @@
 //! Eliminate an isolated square w t² when t = a x + b y. This trades a row
 //! and a column for at most one new off-diagonal pair in the Hessian.
 
-use super::dependencies::{exact_difference, exact_product};
+use crate::arithmetic::{exact_difference, exact_product};
 use crate::{
     model::{Model, RowDomain},
     problem::Bounds,

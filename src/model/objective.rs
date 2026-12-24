@@ -4,6 +4,7 @@
 //! Every affine substitution applies P' = T^T P T, c' = T^T(c+P d).
 
 use super::SubstitutionFailure;
+use crate::arithmetic::exact_product;
 use crate::matrix::sparse::{Coefficient, Entries, SymmetricMatrix};
 use std::time::Instant;
 
@@ -136,6 +137,17 @@ impl Scratch {
                         + a.slope * b.curvature
                         + diagonal * a.slope * b.slope;
                     if !value.is_finite() {
+                        return Err(SubstitutionFailure::Numerical);
+                    }
+                    // Cancellation in Pⱼⱼ + 2tPⱼₖ + t²Pₖₖ can erase positive
+                    // curvature. Within roundoff, accept only a proven null
+                    // direction of the original 2×2 principal block.
+                    if j == l
+                        && value <= 8.0 * f64::EPSILON * old
+                        && !(value == 0.0
+                            && exact_product(diagonal, a.slope) == Some(-a.curvature)
+                            && exact_product(a.curvature, a.slope) == Some(-old))
+                    {
                         return Err(SubstitutionFailure::Numerical);
                     }
                     let count = if j == l { 1 } else { 2 };

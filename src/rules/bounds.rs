@@ -183,7 +183,7 @@ impl Model {
         let value = side.value(bounds);
         if !bounds.equality()
             && value.is_finite()
-            && super::dependencies::exact_product(a, value) == Some(rhs)
+            && crate::arithmetic::exact_product(a, value) == Some(rhs)
         {
             self.relax_bound(j, side);
         }

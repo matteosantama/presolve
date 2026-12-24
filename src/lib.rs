@@ -45,6 +45,7 @@ pub mod problem;
 pub mod result;
 pub mod settings;
 
+mod arithmetic;
 mod executor;
 mod model;
 mod presolve;

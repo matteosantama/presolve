@@ -125,10 +125,6 @@ impl Problem {
             Constraint::Linear(b) => b,
             Constraint::Cone { .. } => unreachable!(),
         };
-        let rhs_of = |i: usize| match self.rows[conic_rows[i]] {
-            Constraint::Cone { rhs, .. } => rhs,
-            Constraint::Linear(_) => unreachable!(),
-        };
         let mut outputs = Vec::new();
         let mut b = Vec::new();
         let mut cones = Vec::new();
@@ -166,10 +162,18 @@ impl Problem {
         for j in 0..n {
             append(self.variable_bounds(j), None, j);
         }
-        cones.extend_from_slice(&self.cones);
-        for i in 0..conic_rows.len() {
+        // The block index identifies the cone. Its rows determine export order.
+        let mut previous = None;
+        for (i, &row) in conic_rows.iter().enumerate() {
+            let Constraint::Cone { rhs, block } = self.rows[row] else {
+                unreachable!()
+            };
+            if previous != Some(block) {
+                cones.push(self.cones[block]);
+                previous = Some(block);
+            }
             outputs.push(Output::Cone(i));
-            b.push(rhs_of(i));
+            b.push(rhs);
         }
         let map = ConicMap {
             outputs,

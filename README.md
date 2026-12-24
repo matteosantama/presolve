@@ -376,10 +376,10 @@ Source: [folding.rs](src/rules/folding.rs).
 and proportional coefficients, scale their bounds into the same coordinates,
 intersect the intervals, and remove the duplicate row. For example,
 `x + y ≤ 4` and `2x + 2y ≤ 6` reduce to `x + y ≤ 3`. Negative ratios reverse the
-sides. Hashes propose candidates; coefficient comparisons verify proportionality
-using `numerics.parallel`. A contradiction certificate requires exact
-proportionality and a gap beyond the feasibility margin. Creating a new equality
-from inequalities also requires exact proportionality.
+sides. Hashes and `numerics.parallel` screen candidates. Merging requires exact
+proportionality and exactly representable scaled bounds. A contradiction
+certificate also requires a representable ratio and a gap beyond the feasibility
+margin.
 Source: [parallel.rs](src/rules/parallel.rs).
 
 **Parallel columns — `parallel_columns`.** Suppose the shared constraint columns

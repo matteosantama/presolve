@@ -111,23 +111,42 @@ impl Cone {
                 }
             }
             Self::RotatedSecondOrder(_) => {
-                let q = std::f64::consts::FRAC_1_SQRT_2;
-                let mut v = x.to_vec();
-                v[0] = q * x[0] + q * x[1];
-                v[1] = q * x[0] - q * x[1];
-                if !v[..2].iter().all(|v| v.is_finite()) {
+                // Rotating via u ± v can lose the smaller head entirely.
+                let (u, v) = (x[0], x[1]);
+                if u < 0.0 {
+                    return coordinate(0, 1.0);
+                }
+                if v < 0.0 {
+                    return coordinate(1, 1.0);
+                }
+                let norm = x[2..].iter().fold(0.0_f64, |n, &z| n.hypot(z));
+                if norm == 0.0 {
+                    return Inside;
+                }
+                // Compare ‖z‖ with √(2uv) without squaring or forming uv.
+                let radius = std::f64::consts::SQRT_2 * u.sqrt() * v.sqrt();
+                if !norm.is_finite() || !radius.is_finite() {
                     return Unknown;
                 }
-                match Self::SecondOrder(x.len()).classify(&v, tolerance) {
-                    Outside(mut w) => {
-                        let a = w[0];
-                        let b = w[1];
-                        w[0] = q * a + q * b;
-                        w[1] = q * a - q * b;
-                        separate(w)
-                    }
-                    other => other,
+                let margin =
+                    (x.len() as f64 + 4.0) * f64::EPSILON * norm.max(radius).max(f64::MIN_POSITIVE);
+                if norm < radius - margin {
+                    return Inside;
                 }
+                if norm <= radius + margin {
+                    return Unknown;
+                }
+
+                // For u ≥ v, (½‖z/t‖², 1, −z/t) separates the point at
+                // t = u. Cap ‖z/t‖ at √2 and round the first head outward.
+                let t = u.max(v).max(norm * std::f64::consts::FRAC_1_SQRT_2);
+                let r = (norm + margin) / t;
+                let mut w = vec![1.0; x.len()];
+                w[usize::from(v > u)] = (0.5 * r * r).next_up();
+                for (wi, &zi) in w[2..].iter_mut().zip(&x[2..]) {
+                    *wi = -zi / t;
+                }
+                separate(w)
             }
             Self::Exponential => {
                 let (a, b, c) = (x[0], x[1], x[2]);

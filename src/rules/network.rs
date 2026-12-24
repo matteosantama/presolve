@@ -140,7 +140,7 @@ impl Model {
                     let RowDomain::Linear(bounds) = self.rows[i] else {
                         unreachable!()
                     };
-                    super::dependencies::exact_difference(sum, -bounds.lower)
+                    crate::arithmetic::exact_difference(sum, -bounds.lower)
                 });
                 if rhs != Some(0.0) {
                     continue;
