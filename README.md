@@ -78,6 +78,7 @@ from fixing a variable themselves.
 | Parallel structure | `dominated_columns` | Fix a linear column whose weight can always shift onto another column. |
 | Matrix sparsity | `sparsification` | Cancel shared coefficients between linear rows. |
 | Cone geometry | `cones` | Simplify constant blocks and recognized structural cone patterns. |
+| Cone geometry | [`soc_redundancy`](src/rules/cones/redundancy.rs) | Remove inequalities implied by radius caps or constant-head SOCs. Off by default. |
 
 ### Local cleanup
 
@@ -436,7 +437,13 @@ Source: [sparsification.rs](src/rules/sparsification.rs).
 
 ### Cone geometry
 
-All reductions below share the **`cones`** switch. A coordinate is
+**SOC redundancy — `soc_redundancy`.** Recheck
+weighted sums against the remaining upper bounds. For a ball ‖Dx − r‖ ≤ R
+with diagonal D, bound aᵀx by qᵀr + R‖q‖ with q = D⁻ᵀa. If this proves a
+soft constraint redundant, fix its positively priced, nonnegative singleton
+penalty to zero. Keep the caps and cones used in these proofs.
+
+The following reductions share the **`cones`** switch. A coordinate is
 **structurally zero** only when its constraint row is empty and its right-hand
 side is exactly zero, so its slack is identically zero. Near-zero values do not
 qualify. Sources: [cones.rs](src/rules/cones.rs),
@@ -489,6 +496,7 @@ yet broken the original symmetry:
    revisits parallel rows once to catch coincidences exposed by these reductions.
    The row revision cache skips unchanged fruitless scans; successful scans drain
    substitution consequences without repeating the redundant-bound sweep.
+   Optional SOC redundancy checks follow.
    Final passes stop when the run reports a time limit.
 
 The progress threshold and bounded searches mean presolve need not exhaust every

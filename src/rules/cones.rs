@@ -1,6 +1,7 @@
 //! Incremental, exact structural cone simplification.
 
 mod psd;
+mod redundancy;
 mod soc;
 
 use crate::{
@@ -85,6 +86,13 @@ impl Model {
             }
             Membership::Unknown => Ok(false),
         }
+    }
+
+    fn intact(&self, block: usize) -> bool {
+        self.cone_rows[block].len() == self.cones[block].dimension()
+            && self.cone_rows[block]
+                .iter()
+                .all(|&i| matches!(self.rows[i], RowDomain::Cone { block: b, .. } if b == block))
     }
 
     fn cone_rhs(&self, i: usize) -> f64 {

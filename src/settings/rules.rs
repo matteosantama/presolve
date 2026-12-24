@@ -49,6 +49,8 @@ pub struct Rules {
     /// Structural and constant-block cone rules with finite dual recovery.
     /// Partial PSD faces that can destroy dual attainment are retained.
     pub cones: bool,
+    /// Recheck linear inequalities using radius caps and constant-head SOCs. Off by default.
+    pub soc_redundancy: bool,
 }
 
 impl Rules {
@@ -78,6 +80,7 @@ impl Rules {
             dominated_columns: false,
             sparsification: false,
             cones: false,
+            soc_redundancy: false,
         }
     }
 }
