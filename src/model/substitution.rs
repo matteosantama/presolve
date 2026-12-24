@@ -142,7 +142,24 @@ impl Model {
         column: usize,
         equation: Arc<Equation>,
         effective_bounds: Bounds,
+        max_fill: usize,
+    ) -> Result<(), SubstitutionFailure> {
+        self.substitute_with_growth(
+            column,
+            equation,
+            effective_bounds,
+            max_fill,
+            self.settings.substitution.allow_hessian_growth,
+        )
+    }
+
+    pub(crate) fn substitute_with_growth(
+        &mut self,
+        column: usize,
+        equation: Arc<Equation>,
+        effective_bounds: Bounds,
         mut remaining_fill: usize,
+        allow_hessian_growth: bool,
     ) -> Result<(), SubstitutionFailure> {
         let row = equation.row;
         let pivot = self.a.get(row, column);
@@ -195,7 +212,7 @@ impl Model {
             offset,
             &staged.slopes,
             remaining_fill,
-            self.settings.substitution.allow_hessian_growth,
+            allow_hessian_growth,
             self.deadline,
         )?;
         for &(j, _) in gradient.terms.iter().chain(&staged.slopes) {

@@ -69,6 +69,8 @@ from fixing a variable themselves.
 | Substitution | `doubleton_equalities` | Eliminate one variable from a two-variable equality. |
 | Substitution | `implied_free_equalities` | Prove pivot bounds implied by an equality before eliminating the variable. |
 | Substitution | `short_equalities` | Substitute from equalities under configurable candidate and fill limits. |
+| Substitution | [`repeated_paths`](src/rules/paths.rs) | Collapse repeated x ≤ tᵢ ≤ y paths with free, unpriced intermediate variables. Requires `parallel_rows`. |
+| Substitution | [`quadratic_residuals`](src/rules/residuals.rs) | Substitute t = ax + by into an isolated square, permitting local Hessian growth within the fill cap. |
 | Redundancy | `convex_dominance` | Remove nonnegative linear columns dominated by convex combinations. |
 | Redundancy | `network_equalities` | Remove exact dependencies in balanced incidence equalities. |
 | Redundancy | `equality_dependencies` | Remove exact linear combinations of equalities using a bounded scratch basis. |
@@ -511,6 +513,9 @@ yet broken the original symmetry:
    With a linear objective, the [epigraph pass](src/rules/cones/epigraphs.rs)
    merges shared norms and eliminates squared-norm epigraphs.
    Optional SOC redundancy checks follow.
+   Two other optional passes run last. `repeated_paths`
+   merges the parallel rows exposed by substitution. `quadratic_residuals`
+   can eliminate residual variables exposed by the cone pass.
    Final passes stop when the run reports a time limit.
 
 The progress threshold and bounded searches mean presolve need not exhaust every

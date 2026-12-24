@@ -6,6 +6,12 @@ pub struct Rules {
     /// Minimize a free, row-less column with positive curvature out of the
     /// objective through its stationarity condition (a Schur complement).
     pub quadratic_elimination: bool,
+    /// Collapse repeated x ≤ tᵢ ≤ y paths with free, unpriced middle columns.
+    /// Requires parallel rows. Disabled by default.
+    pub repeated_paths: bool,
+    /// Substitute a two-term residual into an isolated square. Allows limited
+    /// Hessian growth for this rule only. Disabled by default.
+    pub quadratic_residuals: bool,
     pub empty_rows: bool,
     pub dual_fixing: bool,
     /// Propagate the dual constraints to find directions along which any
@@ -62,6 +68,8 @@ impl Rules {
             fixed_variables: false,
             empty_columns: false,
             quadratic_elimination: false,
+            repeated_paths: false,
+            quadratic_residuals: false,
             empty_rows: false,
             dual_fixing: false,
             dual_propagation: false,

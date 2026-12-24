@@ -87,6 +87,8 @@ pub enum RuleId {
     FixedVariables,
     EmptyColumns,
     QuadraticElimination,
+    RepeatedPaths,
+    QuadraticResiduals,
     EmptyRows,
     DualFixing,
     DualPropagation,
@@ -111,10 +113,12 @@ pub enum RuleId {
     CoveringColumns,
 }
 impl RuleId {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::FixedVariables,
         Self::EmptyColumns,
         Self::QuadraticElimination,
+        Self::RepeatedPaths,
+        Self::QuadraticResiduals,
         Self::EmptyRows,
         Self::DualFixing,
         Self::DualPropagation,
@@ -144,6 +148,8 @@ impl RuleId {
             Self::FixedVariables => "fixed_variables",
             Self::EmptyColumns => "empty_columns",
             Self::QuadraticElimination => "quadratic_elimination",
+            Self::RepeatedPaths => "repeated_paths",
+            Self::QuadraticResiduals => "quadratic_residuals",
             Self::EmptyRows => "empty_rows",
             Self::DualFixing => "dual_fixing",
             Self::DualPropagation => "dual_propagation",
