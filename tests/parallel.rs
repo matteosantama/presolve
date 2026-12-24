@@ -351,6 +351,89 @@ fn nearly_parallel_rows_cannot_be_discarded() {
 }
 
 #[test]
+fn bounded_columns_only_compare_matching_scaled_costs() {
+    let n = 512;
+    let mut p = Problem {
+        p: None,
+        c: (1..=n).map(|k| k as f64).collect(),
+        c0: 0.,
+        a: CscMatrix::from_parts(1, n, (0..=n).collect(), vec![0; n], vec![1.; n]),
+        rows: vec![Constraint::Linear(Bounds::fixed(1.))],
+        variable_bounds: vec![
+            Bounds {
+                lower: 0.,
+                upper: 1.
+            };
+            n
+        ],
+        cones: vec![],
+    };
+    let rules = Rules {
+        parallel_columns: true,
+        ..Rules::none()
+    };
+    let distinct = run(&p, rules, 1);
+    assert!(matches!(distinct.outcome, Outcome::Unchanged(_)));
+    assert_eq!(distinct.stats.parallel_comparisons, 0);
+
+    // A negative rescaling still identifies the first and last columns.
+    p.a.values_mut()[n - 1] = -2.;
+    p.c[n - 1] = -2.;
+    let paired = run(&p, rules, 1);
+    let Outcome::Reduced(r) = paired.outcome else {
+        panic!()
+    };
+    assert_eq!(r.problem.variable_count(), n - 1);
+    assert_eq!(r.problem.variable_bounds[0].lower, -2.);
+    assert_eq!(paired.stats.parallel_comparisons, 1);
+}
+
+#[test]
+fn fingerprint_collisions_limit_work_only_for_fully_bounded_groups() {
+    let n = 512;
+    // All columns have the same rounded fingerprint and cost. None match.
+    let mut p = Problem {
+        p: None,
+        c: vec![1.; n],
+        c0: 0.,
+        a: CscMatrix::from_parts(
+            2,
+            n,
+            (0..=n).map(|j| 2 * j).collect(),
+            [0, 1].repeat(n),
+            (0..n).flat_map(|j| [1., 1. + j as f64 * 2e-10]).collect(),
+        ),
+        rows: vec![Constraint::Linear(Bounds::fixed(0.)); 2],
+        variable_bounds: vec![
+            Bounds {
+                lower: 0.,
+                upper: 1.
+            };
+            n
+        ],
+        cones: vec![],
+    };
+    let rules = Rules {
+        parallel_columns: true,
+        ..Rules::none()
+    };
+    let result = run(&p, rules, 1);
+    assert!(matches!(result.outcome, Outcome::Unchanged(_)));
+    assert!(result.stats.parallel_comparisons <= 32 * n);
+
+    // Only the last two columns match. Their unequal costs give a ray.
+    p.a.values_mut()[2 * n - 1] = p.a.values()[2 * n - 3];
+    p.c[n - 1] = 2.;
+    p.variable_bounds[n - 2].upper = f64::INFINITY;
+    p.variable_bounds[n - 1].lower = f64::NEG_INFINITY;
+    let Outcome::Unbounded(c) = run(&p, rules, 1).outcome else {
+        panic!()
+    };
+    assert_eq!(c.ray[n - 2], -c.ray[n - 1]);
+    assert!(c.ray[n - 2] > 0.);
+}
+
+#[test]
 fn aggregate_columns_in_the_exact_direction() {
     // The first column is 3 times the second, as in neos-787933.
     let p = Problem {

@@ -11,6 +11,7 @@ use crate::{
     model::{Model, RowDomain},
     problem::Bounds,
 };
+use std::time::Instant;
 use wide::{f64x4, u32x4};
 
 // Avoid scheduling small scans. Work estimates count constraint entries and,
@@ -18,6 +19,10 @@ use wide::{f64x4, u32x4};
 // guarantees of a speedup on every matrix or machine.
 const MIN_PARALLEL_ITEMS: usize = 1024;
 const MIN_PARALLEL_NONZEROS: usize = 32 * 1024;
+
+// Allow linear work even when many bounded columns collide in the coarse
+// fingerprint. A group of truly parallel duplicates needs only n − 1 visits.
+const PAIR_VISITS_PER_COLUMN: usize = 32;
 
 /// djb2 support hash and rounded, sign-normalized coefficient hash.
 /// Division by the maximum avoids overflow from forming its reciprocal first.
@@ -328,10 +333,14 @@ impl Model {
         Ok(true)
     }
 
-    pub fn parallel_columns(&mut self, executor: &Executor) -> Result<usize, Certificate> {
+    pub fn parallel_columns(
+        &mut self,
+        executor: &Executor,
+        deadline: Instant,
+    ) -> Result<usize, Certificate> {
         self.enter(RuleId::ParallelColumns);
         let input = self.revision;
-        if self.parallel_columns_seen == input {
+        if self.parallel_columns_seen == input || Instant::now() >= deadline {
             return Ok(0);
         }
         // Sort by the constraint key alone, then hash the Hessian column only
@@ -369,14 +378,51 @@ impl Model {
             }
             start = end;
         }
+        // Reuse the first sort's storage. Keep entries in support order for
+        // the separate dominated-column pass.
+        let mut candidates = by_constraint;
         let mut comparisons = 0;
+        let mut visits = 0usize;
         for (start, end) in runs(&entries) {
             let group = &entries[start..end];
-            for (at, &(_, j)) in group.iter().enumerate() {
+            // Only aggregation is possible with finite bounds on both sides.
+            // Proportional columns must then have equal cⱼ / Aᵢⱼ, using
+            // their first nonzero row i. The sparse checks remain decisive.
+            let bounded = group.iter().all(|&(_, j)| {
+                self.bounds[j].lower.is_finite() && self.bounds[j].upper.is_finite()
+            });
+            candidates.clear();
+            for &(_, j) in group {
+                let cost = if bounded {
+                    self.objective.c[j] / self.a.column(j).iter().next().unwrap().1
+                } else {
+                    0.0
+                };
+                let key = if cost == 0.0 { 0 } else { cost.to_bits() };
+                candidates.push((key, j));
+            }
+            if bounded {
+                candidates.sort_unstable();
+            }
+            // Leave open directions searchable even if the improving pair
+            // comes last. The deadline applies to both kinds of group.
+            let allowance = group.len().saturating_mul(PAIR_VISITS_PER_COLUMN);
+            let first_visit = visits;
+            'group: for (at, &(cost, j)) in candidates.iter().enumerate() {
                 if !self.alive[j] {
                     continue;
                 }
-                for &(_, k) in &group[at + 1..] {
+                for &(other, k) in &candidates[at + 1..] {
+                    if cost != other {
+                        break;
+                    }
+                    if bounded && visits - first_visit >= allowance {
+                        break 'group;
+                    }
+                    if visits.is_multiple_of(256) && Instant::now() >= deadline {
+                        return Ok(comparisons);
+                    }
+                    visits += 1;
                     if !self.alive[k] {
                         continue;
                     }

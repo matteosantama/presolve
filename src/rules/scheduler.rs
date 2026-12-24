@@ -148,7 +148,8 @@ impl Scheduler<'_> {
             self.parallel_comparisons += self.model.parallel_rows(self.executor)?;
         }
         if rules.parallel_columns {
-            self.parallel_comparisons += self.model.parallel_columns(self.executor)?;
+            self.parallel_comparisons +=
+                self.model.parallel_columns(self.executor, self.deadline)?;
         }
         if rules.dominated_columns && self.model.settings.dominated_columns.general_search {
             self.model.dominated_columns()?;
