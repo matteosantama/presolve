@@ -199,6 +199,9 @@ impl Scheduler<'_> {
             self.parallel_comparisons += self.model.parallel_rows(self.executor)?;
             self.after_pass(self.model.revision != before, Substitutions)?;
         }
+        if rules.covering_columns && self.has_time() {
+            self.model.covering_columns(self.deadline);
+        }
         if rules.soc_redundancy && !self.model.cones.is_empty() && self.has_time() {
             self.model.remove_soc_redundancy(self.deadline);
         }

@@ -76,6 +76,7 @@ from fixing a variable themselves.
 | Parallel structure | `parallel_rows` | Merge proportional linear constraints. |
 | Parallel structure | `parallel_columns` | Aggregate interchangeable variables or exploit objective dominance. |
 | Parallel structure | `dominated_columns` | Fix a linear column whose weight can always shift onto another column. |
+| Parallel structure | [`covering_columns`](src/rules/covering.rs) | Open safely restorable LP bounds and transfer dominated covering variables. Off by default. |
 | Matrix sparsity | `sparsification` | Cancel shared coefficients between linear rows. |
 | Cone geometry | `cones` | Simplify constant blocks and recognized structural cone patterns. |
 | Cone geometry | [`soc_redundancy`](src/rules/cones/redundancy.rs) | Remove inequalities implied by radius caps or constant-head SOCs. Off by default. |
@@ -416,6 +417,14 @@ identical-support test removed 1638 variables (STANDATA, STANDGUB and QSTANDAT l
 each, WOODW 242) but added about 2% to the corpus presolve time.
 Source: [dominated_columns.rs](src/rules/dominated_columns.rs).
 
+**Covering columns — `covering_columns`.** For nonnegative LP variables with
+nonnegative cost, remove an upper bound when clipping back to it preserves
+feasibility. Each affected covering constraint must be satisfied by that
+variable alone at its cap. Transfer a variable to a retained, no-more-expensive
+column only after checking all constraints, including budget rows. Keep all
+bounds if no column can be eliminated. Recovery clips the surviving values
+to their original caps.
+
 ### Matrix sparsity
 
 **Row sparsification — `sparsification`.** Search for substantial coefficient
@@ -496,6 +505,7 @@ yet broken the original symmetry:
    revisits parallel rows once to catch coincidences exposed by these reductions.
    The row revision cache skips unchanged fruitless scans; successful scans drain
    substitution consequences without repeating the redundant-bound sweep.
+   The optional covering-column pass runs next.
    Optional SOC redundancy checks follow.
    Final passes stop when the run reports a time limit.
 

@@ -108,9 +108,10 @@ pub enum RuleId {
     Sparsification,
     Cones,
     SocRedundancy,
+    CoveringColumns,
 }
 impl RuleId {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::FixedVariables,
         Self::EmptyColumns,
         Self::QuadraticElimination,
@@ -135,6 +136,7 @@ impl RuleId {
         Self::Sparsification,
         Self::Cones,
         Self::SocRedundancy,
+        Self::CoveringColumns,
     ];
     /// The `settings::Rules` field name.
     pub fn name(self) -> &'static str {
@@ -163,6 +165,7 @@ impl RuleId {
             Self::Sparsification => "sparsification",
             Self::Cones => "cones",
             Self::SocRedundancy => "soc_redundancy",
+            Self::CoveringColumns => "covering_columns",
         }
     }
 }

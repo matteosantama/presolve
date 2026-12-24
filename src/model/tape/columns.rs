@@ -19,6 +19,26 @@ fn group_mean(values: &[f64], group: &[usize]) -> f64 {
 }
 
 impl Replay<'_> {
+    pub(super) fn covering_columns(self, caps: &[(usize, f64)], transfers: &[(usize, usize)]) {
+        let p = self.point;
+        match self.direction {
+            Reduce => {
+                for &(j, k) in transfers {
+                    p.x[k] += p.x[j];
+                }
+                for &(j, _) in caps {
+                    p.z[j] = p.z[j].max(0.0);
+                }
+            }
+            Recover(mode) if mode.primal() => {
+                for &(j, upper) in caps {
+                    p.x[j] = p.x[j].min(mode.offset(upper));
+                }
+            }
+            Recover(_) => {}
+        }
+    }
+
     #[inline(always)]
     pub(super) fn lp_fold(self, columns: &[Vec<usize>], rows: &[Vec<usize>]) {
         let p = self.point;

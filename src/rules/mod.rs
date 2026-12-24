@@ -6,6 +6,7 @@ mod bound_shift;
 mod bounds;
 mod cones;
 mod convex_dominance;
+mod covering;
 mod dependencies;
 pub(crate) mod dominated_columns;
 mod doubleton_chains;

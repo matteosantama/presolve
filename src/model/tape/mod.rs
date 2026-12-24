@@ -112,6 +112,11 @@ pub(crate) struct SocDirection {
 /// A record of one applied reduction and the data needed to reverse it.
 #[derive(Clone, Debug)]
 pub(crate) enum Record {
+    /// The bound and fixed-column edits are counted separately.
+    CoveringColumns {
+        caps: Entries,
+        transfers: Vec<(usize, usize)>,
+    },
     /// An equitable LP quotient. Representatives occupy the first group slot.
     LpFold {
         columns: Vec<Vec<usize>>,
@@ -267,7 +272,7 @@ impl Record {
             Self::ParallelColumns { .. } => ReductionKind::ParallelColumns,
             Self::Unlocked { .. } => ReductionKind::Unlocked,
             Self::Eliminated { .. } => ReductionKind::Eliminated,
-            Self::ImpliedSide { .. } => return None,
+            Self::ImpliedSide { .. } | Self::CoveringColumns { .. } => return None,
         })
     }
 }
@@ -360,6 +365,10 @@ impl Replay<'_> {
     #[inline(always)]
     fn apply(self, record: &Record) {
         match *record {
+            Record::CoveringColumns {
+                ref caps,
+                ref transfers,
+            } => self.covering_columns(caps, transfers),
             Record::LpFold {
                 ref columns,
                 ref rows,

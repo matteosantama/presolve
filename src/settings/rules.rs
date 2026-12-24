@@ -51,6 +51,8 @@ pub struct Rules {
     pub cones: bool,
     /// Recheck linear inequalities using radius caps and constant-head SOCs. Off by default.
     pub soc_redundancy: bool,
+    /// Relax safe upper bounds and eliminate dominated covering columns. Off by default.
+    pub covering_columns: bool,
 }
 
 impl Rules {
@@ -81,6 +83,7 @@ impl Rules {
             sparsification: false,
             cones: false,
             soc_redundancy: false,
+            covering_columns: false,
         }
     }
 }
