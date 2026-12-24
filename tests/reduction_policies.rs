@@ -107,6 +107,47 @@ fn check_kkt(p: &Problem, s: &Solution) -> f64 {
 }
 
 #[test]
+fn singleton_bounds_are_confirmed_when_the_cached_sum_rounds() {
+    let solver = Presolver::new(Settings {
+        rules: Rules {
+            singleton_columns: true,
+            ..Rules::none()
+        },
+        ..Settings::default()
+    })
+    .unwrap();
+    // The cached maximum of x + y + z rounds 2M + 2 to 2M. Dropping x
+    // from that sum would imply x ≥ 0, but y = M and z = 2 give x = −2.
+    let m = 2_f64.powi(53);
+    for sign in [1., -1.] {
+        let mut p = equation(3, true);
+        p.p = None;
+        p.a.values_mut().fill(sign);
+        p.variable_bounds = vec![
+            Bounds {
+                lower: 0.,
+                upper: m,
+            },
+            Bounds {
+                lower: 0.,
+                upper: m,
+            },
+            Bounds {
+                lower: -2.,
+                upper: 2.,
+            },
+        ];
+        p.rows[0] = Constraint::Linear(Bounds::fixed(sign * m));
+        assert!(matches!(
+            solver.presolve(p.clone()).outcome,
+            Outcome::Unchanged(_)
+        ));
+        p.rows[0] = Constraint::Linear(Bounds::fixed(sign * (m + 2.)));
+        assert!(matches!(solver.presolve(p).outcome, Outcome::Reduced(_)));
+    }
+}
+
+#[test]
 fn wide_quadratic_substitution_preserves_objective_kkt_and_retained_bounds() {
     for (bounded, sign) in [(false, 1.), (true, 1.), (false, -1.), (true, -1.)] {
         let mut p = equation(12, bounded);

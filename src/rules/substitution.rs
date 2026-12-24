@@ -171,6 +171,28 @@ impl Model {
         }
     }
 
+    fn singleton_bounds(&mut self, i: usize, j: usize, a: f64, rhs: f64) -> Bounds {
+        let b = self.bounds[j];
+        if b == Bounds::FREE {
+            return b;
+        }
+        // With both bounds still needed, no singleton substitution is possible.
+        // Screen these columns in constant time on wide rows. Recompute the
+        // residual directly before discarding any bound.
+        if b.lower.is_finite() && b.upper.is_finite() {
+            let (lo, hi) = self
+                .activity(i)
+                .implied(a, b, Bounds::fixed(rhs), || self.residual_activity(i, j));
+            let (lo, hi) = if a > 0.0 { (lo, hi) } else { (hi, lo) };
+            if lo.is_none_or(|l| self.separated(b.lower, l))
+                && hi.is_none_or(|u| self.separated(u, b.upper))
+            {
+                return b;
+            }
+        }
+        self.non_implied_bounds(j, self.pivot_range(i, j, a, rhs))
+    }
+
     pub fn singleton_columns(&mut self) {
         self.enter(RuleId::SingletonColumns);
         let max_fill = self.settings.substitution.max_fill;
@@ -206,18 +228,17 @@ impl Model {
                 continue;
             }
             if b.equality() {
+                let effective = self.singleton_bounds(i, j, a, b.lower);
+                // Defer columns with two non-implied bounds to the doubleton rule.
+                if effective.lower.is_finite() && effective.upper.is_finite() {
+                    continue;
+                }
                 // A small pivot can repeatedly amplify curvature and create
                 // a huge objective constant that later cancels at the solution.
                 // Defer curved singletons to a better-scaled doubleton pivot.
                 if !self.objective.p.column(j).is_empty()
                     && self.a.row(i).iter().any(|(_, v)| v.abs() > a.abs())
                 {
-                    continue;
-                }
-                let implied = self.pivot_range(i, j, a, b.lower);
-                let effective = self.non_implied_bounds(j, implied);
-                // Defer columns with two non-implied bounds to the doubleton rule.
-                if effective.lower.is_finite() && effective.upper.is_finite() {
                     continue;
                 }
                 let _ = self.substitute(i, j, effective, max_fill);
@@ -244,8 +265,7 @@ impl Model {
             if !rhs.is_finite() {
                 continue;
             }
-            let implied = self.pivot_range(i, j, a, rhs);
-            let effective = self.non_implied_bounds(j, implied);
+            let effective = self.singleton_bounds(i, j, a, rhs);
             let reachable = if c > 0.0 {
                 !effective.lower.is_finite()
             } else if c < 0.0 {
