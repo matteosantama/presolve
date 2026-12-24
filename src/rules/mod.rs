@@ -14,6 +14,7 @@ mod dual_fixing;
 pub(crate) mod dual_propagation;
 mod folding;
 mod implied_free;
+mod inequalities;
 mod network;
 mod parallel;
 mod paths;

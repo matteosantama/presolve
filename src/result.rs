@@ -102,6 +102,7 @@ pub enum RuleId {
     NetworkEqualities,
     ConvexDominance,
     EqualityDependencies,
+    RedundantInequalities,
     BoundPropagation,
     RedundantBounds,
     ParallelRows,
@@ -113,7 +114,7 @@ pub enum RuleId {
     CoveringColumns,
 }
 impl RuleId {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::FixedVariables,
         Self::EmptyColumns,
         Self::QuadraticElimination,
@@ -132,6 +133,7 @@ impl RuleId {
         Self::NetworkEqualities,
         Self::ConvexDominance,
         Self::EqualityDependencies,
+        Self::RedundantInequalities,
         Self::BoundPropagation,
         Self::RedundantBounds,
         Self::ParallelRows,
@@ -163,6 +165,7 @@ impl RuleId {
             Self::NetworkEqualities => "network_equalities",
             Self::ConvexDominance => "convex_dominance",
             Self::EqualityDependencies => "equality_dependencies",
+            Self::RedundantInequalities => "redundant_inequalities",
             Self::BoundPropagation => "bound_propagation",
             Self::RedundantBounds => "redundant_bounds",
             Self::ParallelRows => "parallel_rows",

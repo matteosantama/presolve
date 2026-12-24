@@ -74,6 +74,7 @@ from fixing a variable themselves.
 | Redundancy | `convex_dominance` | Remove nonnegative linear columns dominated by convex combinations. |
 | Redundancy | `network_equalities` | Remove exact dependencies in balanced incidence equalities. |
 | Redundancy | `equality_dependencies` | Remove exact linear combinations of equalities using a bounded scratch basis. |
+| Redundancy | [`redundant_inequalities`](src/rules/inequalities.rs) | Remove short inequalities implied by two other rows. Off by default. |
 | Parallel structure | `lp_folding` | Compress an LP using verified equitable partitions. |
 | Parallel structure | `parallel_rows` | Merge proportional linear constraints. |
 | Parallel structure | `parallel_columns` | Aggregate interchangeable variables or exploit objective dominance. |
@@ -349,6 +350,14 @@ of numerical rank detection and can miss dependent decimal-valued rows.
 once and drains consequences through the existing cleanup rules. Enable it
 with `settings.rules.equality_dependencies = true`.
 
+**Redundant inequalities — `redundant_inequalities`.** For example, four times
+`t + s ≤ 0` plus `t − s ≤ 22` implies `5t + 3s ≤ 22`. The pass checks upper
+inequalities on the same two to four variables. It searches the least frequent
+column and skips it if it occurs in more than 24 rows. A row is removed only
+when exact integer arithmetic proves that a positive combination matches all
+coefficients and gives an equal or tighter bound. Dual warm starts transfer
+the multiplier to the two supporting rows. Postsolve assigns it zero.
+
 ### Parallel structure
 
 **LP folding — `lp_folding`.** Before asymmetric pivot choices, refine row and
@@ -512,7 +521,7 @@ yet broken the original symmetry:
    The optional covering-column pass runs next.
    With a linear objective, the [epigraph pass](src/rules/cones/epigraphs.rs)
    merges shared norms and eliminates squared-norm epigraphs.
-   Optional SOC redundancy checks follow.
+   Optional SOC redundancy and redundant inequality checks follow.
    Two other optional passes run last. `repeated_paths`
    merges the parallel rows exposed by substitution. `quadratic_residuals`
    can eliminate residual variables exposed by the cone pass.

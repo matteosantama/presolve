@@ -208,6 +208,9 @@ impl Scheduler<'_> {
         if rules.soc_redundancy && !self.model.cones.is_empty() && self.has_time() {
             self.model.remove_soc_redundancy(self.deadline);
         }
+        if rules.redundant_inequalities && self.has_time() {
+            self.model.remove_redundant_inequalities(self.deadline);
+        }
         if rules.repeated_paths
             && rules.parallel_rows
             && self.has_time()

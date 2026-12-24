@@ -42,6 +42,9 @@ pub struct Rules {
     /// Remove exact dependencies in balanced incidence equalities.
     pub network_equalities: bool,
     pub equality_dependencies: bool,
+    /// Remove short upper inequalities implied by positive combinations of two
+    /// others with the same support. Off by default.
+    pub redundant_inequalities: bool,
     pub bound_propagation: bool,
     pub redundant_bounds: bool,
     pub parallel_rows: bool,
@@ -83,6 +86,7 @@ impl Rules {
             convex_dominance: false,
             network_equalities: false,
             equality_dependencies: false,
+            redundant_inequalities: false,
             bound_propagation: false,
             redundant_bounds: false,
             parallel_rows: false,
