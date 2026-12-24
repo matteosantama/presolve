@@ -469,6 +469,8 @@ qualify. Sources: [cones.rs](src/rules/cones.rs),
 | Second-order cone with constant tail | If every tail row is empty, replace `(h − aᵀx, z) ∈ Q` with `aᵀx ≤ h − ‖z‖₂`. |
 | Second-order cone: dimension 1 or 2 | Convert a lone head to nonnegativity. Convert `(t, z)` with `t ≥ |z|` into the two linear inequalities `t + z ≥ 0` and `t - z ≥ 0`. |
 | Rotated second-order cone | Remove structurally zero tail coordinates. If only the two heads remain, replace the cone by their two nonnegativity constraints. |
+| Squared norm | For `(½, t, z)` or `(t, ½, z)` with a free unit-cost `t` used only here and signed unit tail variables, replace `t` by `‖z‖²` in the objective. This adds only diagonal entries to `P`. |
+| Shared norm | Merge a positive-cost radius, a costless auxiliary radius and constant caps on the same norm. The priced radius must occur only in its cone, and lowering the auxiliary radius must preserve every other constraint. Keep the tightest upper bound. |
 | PSD cone: all diagonals structurally zero | PSD then forces every off-diagonal to zero. Replace off-diagonals by linear equalities and remove the diagonal coordinates. |
 | PSD cone: independent principal blocks | Split along connected components of structurally nonzero off-diagonal expressions. Keep larger components as smaller PSD cones, turn scalar components into nonnegativity constraints, and remove zero coordinates between components. |
 | Exponential and power cones | Apply constant-block membership/separation only; there are no additional structural reductions. |
@@ -506,6 +508,8 @@ yet broken the original symmetry:
    The row revision cache skips unchanged fruitless scans; successful scans drain
    substitution consequences without repeating the redundant-bound sweep.
    The optional covering-column pass runs next.
+   With a linear objective, the [epigraph pass](src/rules/cones/epigraphs.rs)
+   merges shared norms and eliminates squared-norm epigraphs.
    Optional SOC redundancy checks follow.
    Final passes stop when the run reports a time limit.
 

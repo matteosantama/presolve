@@ -180,6 +180,8 @@ pub enum ReductionKind {
     /// One chain of doubleton substitutions applied as a batch.
     DoubletonChain,
     SocAggregated,
+    QuadraticEpigraph,
+    SharedNorm,
     ConeSlack,
     SocToLinear,
     SocFace,
@@ -199,11 +201,13 @@ pub enum ReductionKind {
     Eliminated,
 }
 impl ReductionKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::LpFold,
         Self::BoundShift,
         Self::DoubletonChain,
         Self::SocAggregated,
+        Self::QuadraticEpigraph,
+        Self::SharedNorm,
         Self::ConeSlack,
         Self::SocToLinear,
         Self::SocFace,
@@ -227,6 +231,8 @@ impl ReductionKind {
             Self::BoundShift => "bound_shift",
             Self::DoubletonChain => "doubleton_chain",
             Self::SocAggregated => "soc_aggregated",
+            Self::QuadraticEpigraph => "quadratic_epigraph",
+            Self::SharedNorm => "shared_norm",
             Self::ConeSlack => "cone_slack",
             Self::SocToLinear => "soc_to_linear",
             Self::SocFace => "soc_face",

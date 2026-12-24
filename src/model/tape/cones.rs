@@ -17,9 +17,15 @@ impl RecoveryTape {
         }
         let mut original = crate::model::inverse(input, total_rows);
         for record in &self.records {
-            if let Record::SocAggregated { row, .. } = record {
-                // The representative keeps its row ID but changes coordinates.
-                original[*row] = usize::MAX;
+            // Representatives can keep their row IDs but change coordinates.
+            match record {
+                Record::SocAggregated { row, .. } => original[*row] = usize::MAX,
+                Record::SharedNorm(group) => {
+                    for row in group.priced.cone.rows() {
+                        original[row] = usize::MAX;
+                    }
+                }
+                _ => {}
             }
         }
         reduced

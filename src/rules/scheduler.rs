@@ -202,6 +202,9 @@ impl Scheduler<'_> {
         if rules.covering_columns && self.has_time() {
             self.model.covering_columns(self.deadline);
         }
+        if rules.cones && !self.model.cones.is_empty() && self.has_time() {
+            self.model.simplify_epigraphs();
+        }
         if rules.soc_redundancy && !self.model.cones.is_empty() && self.has_time() {
             self.model.remove_soc_redundancy(self.deadline);
         }

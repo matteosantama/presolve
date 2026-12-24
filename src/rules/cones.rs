@@ -1,5 +1,6 @@
 //! Incremental, exact structural cone simplification.
 
+mod epigraphs;
 mod psd;
 mod redundancy;
 mod soc;

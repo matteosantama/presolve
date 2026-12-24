@@ -5,6 +5,7 @@
 
 mod columns;
 mod cones;
+mod epigraphs;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,7 @@ mod tests;
 use crate::{
     matrix::sparse::Entries, model::objective::Gradient, problem::Bounds, result::ReductionKind,
 };
+pub(crate) use epigraphs::{Radius, ScaledNorm, SharedNorm};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +137,14 @@ pub(crate) enum Record {
     DoubletonChain {
         steps: Vec<DoubletonStep>,
     },
+    QuadraticEpigraph {
+        column: usize,
+        head: usize,
+        half: usize,
+        // (row, column, sign) of each original slack.
+        tail: Vec<(usize, usize, f64)>,
+    },
+    SharedNorm(Box<SharedNorm>),
     /// Keep one normalized direction and discard orthogonal, unconstrained
     /// directions. The same isometry lifts primal and conic dual coordinates.
     SocAggregated {
@@ -257,6 +267,8 @@ impl Record {
             Self::BoundShift { .. } => ReductionKind::BoundShift,
             Self::DoubletonChain { .. } => ReductionKind::DoubletonChain,
             Self::SocAggregated { .. } => ReductionKind::SocAggregated,
+            Self::QuadraticEpigraph { .. } => ReductionKind::QuadraticEpigraph,
+            Self::SharedNorm(_) => ReductionKind::SharedNorm,
             Self::ConeSlack { .. } => ReductionKind::ConeSlack,
             Self::SocToLinear { .. } | Self::SocConstantTail { .. } => ReductionKind::SocToLinear,
             Self::SocFace { .. } => ReductionKind::SocFace,
@@ -382,6 +394,13 @@ impl Replay<'_> {
                 offset,
             } => self.bound_shift(column, other, row, pivot, slope, offset),
             Record::DoubletonChain { ref steps } => self.doubleton_chain(steps),
+            Record::QuadraticEpigraph {
+                column,
+                head,
+                half,
+                ref tail,
+            } => self.quadratic_epigraph(column, head, half, tail),
+            Record::SharedNorm(ref group) => self.shared_norm(group),
             Record::SocAggregated {
                 column,
                 row,
