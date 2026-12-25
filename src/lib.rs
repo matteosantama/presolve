@@ -10,17 +10,17 @@
 //!   `aᵢ x + sᵢ = rhs`, where the slack vector `s` of the block's consecutive
 //!   rows lies in `Problem::cones[block]`.
 //!
-//! Supply the upper triangle of the positive semidefinite Hessian `P`. All
-//! input validation, including dimensions, sparse structure, finite values,
-//! convexity, and cone geometry, is the caller's responsibility. Known cone
-//! blocks may be simplified; postsolve restores original coordinates.
+//! Supply the upper triangle of the positive semidefinite Hessian `P`.
+//! Call [`Problem::validate`] to check dimensions, CSC structure, finite data,
+//! bounds and cone blocks before presolve. The caller remains responsible for
+//! convexity and opaque cone geometry.
 //!
 //! Writing `A` for the linear rows and `G` for the conic rows, native
 //! multipliers satisfy `P x + c - Aᵀ y - z + Gᵀ w = 0`.
 //! Linear row and variable-bound multipliers are positive on lower sides and
 //! negative on upper sides; conic multipliers use the usual dual-cone sign.
-//! Postsolve maps coordinates without clipping or interiority adjustments.
-
+//! Postsolve restores original coordinates without enforcing strict interiority.
+//! The optional covering-column rule clips variables to restore their upper bounds.
 //!
 //! ```
 //! use ::presolve::{Outcome, Presolver, Problem};
@@ -31,6 +31,7 @@
 //!     a: CscMatrix::zeros(0, 1)?, rows: vec![],
 //!     variable_bounds: vec![Bounds { lower: 2.0, upper: 4.0 }], cones: vec![],
 //! };
+//! problem.validate()?;
 //! let result = Presolver::default().presolve(problem);
 //! if let Outcome::Solved(solution) = result.outcome {
 //!     assert_eq!(solution.x, [2.0]);
@@ -45,6 +46,7 @@ pub mod problem;
 pub mod result;
 pub mod settings;
 
+mod arithmetic;
 mod executor;
 mod model;
 mod presolve;

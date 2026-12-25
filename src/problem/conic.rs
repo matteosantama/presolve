@@ -1,7 +1,7 @@
 //! Optional conversion of ranged rows and bounds to Ax+s=b.
 use crate::{
     matrix::CscMatrix,
-    postsolve::{PrimalCertificate, Solution},
+    postsolve::{CertificateRef, PrimalCertificate, Solution},
     problem::{Bounds, Cone, Constraint, Problem, row_indices},
 };
 
@@ -70,7 +70,19 @@ impl ConicMap {
         out
     }
     /// Allocation-free conversion, also used for infeasibility multipliers.
+    /// Panics if the exported dual or any native buffer has the wrong length.
     pub fn dual_into(&self, y: &[f64], linear: &mut [f64], bounds: &mut [f64], conic: &mut [f64]) {
+        assert_eq!(
+            y.len(),
+            self.output_dimension(),
+            "wrong exported dual length"
+        );
+        CertificateRef {
+            y: linear,
+            z: bounds,
+            conic_dual: conic,
+        }
+        .assert_dimensions(self.variables, self.linear, self.conic);
         linear.fill(0.);
         bounds.fill(0.);
         conic.fill(0.);
@@ -84,6 +96,12 @@ impl ConicMap {
     }
     /// Map native warm-start multipliers to individual constraint sides.
     pub fn warm_dual(&self, point: &Solution) -> Vec<f64> {
+        CertificateRef {
+            y: &point.y,
+            z: &point.z,
+            conic_dual: &point.conic_dual,
+        }
+        .assert_dimensions(self.variables, self.linear, self.conic);
         self.outputs
             .iter()
             .map(|out| match *out {
@@ -125,10 +143,6 @@ impl Problem {
             Constraint::Linear(b) => b,
             Constraint::Cone { .. } => unreachable!(),
         };
-        let rhs_of = |i: usize| match self.rows[conic_rows[i]] {
-            Constraint::Cone { rhs, .. } => rhs,
-            Constraint::Linear(_) => unreachable!(),
-        };
         let mut outputs = Vec::new();
         let mut b = Vec::new();
         let mut cones = Vec::new();
@@ -166,10 +180,18 @@ impl Problem {
         for j in 0..n {
             append(self.variable_bounds(j), None, j);
         }
-        cones.extend_from_slice(&self.cones);
-        for i in 0..conic_rows.len() {
+        // The block index identifies the cone. Its rows determine export order.
+        let mut previous = None;
+        for (i, &row) in conic_rows.iter().enumerate() {
+            let Constraint::Cone { rhs, block } = self.rows[row] else {
+                unreachable!()
+            };
+            if previous != Some(block) {
+                cones.push(self.cones[block]);
+                previous = Some(block);
+            }
             outputs.push(Output::Cone(i));
-            b.push(rhs_of(i));
+            b.push(rhs);
         }
         let map = ConicMap {
             outputs,

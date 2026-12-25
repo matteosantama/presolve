@@ -9,6 +9,7 @@
 //! pivots bypass maximum row/column length; explicit freedom is replaced by the
 //! same-equation implication proof, independent of `require_free_variable`.
 
+use super::pivot::{Pivot, stable_pivot};
 use crate::result::RuleId;
 use crate::{
     model::{Model, RowDomain, activity::Activity, queues::Worklist},
@@ -20,11 +21,6 @@ impl Model {
     pub(super) fn implied_free_equalities(&mut self, deadline: Instant) -> usize {
         self.enter(RuleId::ImpliedFreeEqualities);
         let options = self.settings.equalities;
-        let relative = if options.relative_pivot > 0.0 && options.relative_pivot <= 1.0 {
-            options.relative_pivot
-        } else {
-            1.0
-        };
         let mut work = options.work_limit.resolve(self.a.nnz().saturating_mul(16));
         if work == 0 || options.max_pivot_attempts == 0 || Instant::now() >= deadline {
             return 0;
@@ -88,7 +84,7 @@ impl Model {
                 if options.require_linear_variable && !self.objective.p.column(j).is_empty() {
                     continue;
                 }
-                if a.abs() < largest && (relative == 1.0 || a.abs() / largest < relative) {
+                if !stable_pivot(a, largest, options.relative_pivot) {
                     continue;
                 }
                 // Cached finite sums and infinity counts give constant-time
@@ -115,40 +111,22 @@ impl Model {
                 if self.non_implied_bounds(j, implied) != Bounds::FREE {
                     continue;
                 }
-                let diagonal = usize::from(self.objective.p.get(j, j) != 0.0);
-                let quadratic = (self.objective.p.column(j).len() - diagonal)
-                    .saturating_mul(length - 1)
-                    .saturating_add(
-                        diagonal.saturating_mul((length - 1).saturating_mul(length - 1)),
-                    )
-                    .saturating_mul(2);
-                let estimate = degree.saturating_mul(length).saturating_add(quadratic);
-                let rank = if options.cost_aware { estimate } else { degree };
-                candidates.push((rank, degree, j, estimate));
+                candidates.push(Pivot::new(self, j, degree, length));
             }
-            if candidates.len() > options.max_pivot_attempts {
-                candidates.select_nth_unstable(options.max_pivot_attempts);
-                candidates.truncate(options.max_pivot_attempts);
-            }
-            candidates.sort_unstable();
-            for &(_, degree, j, estimate) in &candidates {
-                let cost = self.a.column(j).iter().fold(estimate, |cost, (k, _)| {
-                    cost.saturating_add(self.a.row(k).len())
-                });
+            Pivot::shortlist(&mut candidates, options.max_pivot_attempts, |p| {
+                (p.rank(options), p.degree, p.column)
+            });
+            for &pivot in &candidates {
+                let j = pivot.column;
+                let cost = pivot.work(self);
                 if cost > work || Instant::now() >= deadline {
                     continue;
                 }
                 work -= cost;
                 affected.clear();
                 affected.extend(self.a.column(j).iter().map(|(k, _)| k));
-                let fill = if options.preserve_nonzeros {
-                    self.settings
-                        .substitution_fill
-                        .min(degree.saturating_add(length - 1))
-                } else {
-                    self.settings.substitution_fill
-                };
-                if self.substitute(i, j, Bounds::FREE, fill) {
+                let fill = pivot.fill_limit(self, i, Bounds::FREE);
+                if self.substitute(i, j, Bounds::FREE, fill).is_ok() {
                     accepted += 1;
                     for &k in &affected {
                         if k != i {

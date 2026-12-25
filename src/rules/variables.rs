@@ -35,7 +35,7 @@ impl Model {
                     && self.objective.p.row(j).len() <= MAX_ELIMINATION_DEGREE
                     && self.elimination_rejected[j] != self.objective.p.revision + 1
                     && !self.with_rule(RuleId::QuadraticElimination, |m| {
-                        m.eliminate_coupled(j, m.settings.substitution_fill)
+                        m.eliminate_coupled(j, m.settings.substitution.max_fill)
                     })
                 {
                     self.elimination_rejected[j] = self.objective.p.revision + 1;

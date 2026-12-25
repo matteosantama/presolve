@@ -17,9 +17,6 @@ impl Model {
     pub fn bound_shift(&mut self, deadline: Instant) -> usize {
         self.enter(RuleId::BoundShift);
         let options = self.settings.bound_shift;
-        if !options.max_ratio.is_finite() || options.max_ratio < 1.0 {
-            return 0;
-        }
         let mut remaining = options.work_limit.resolve(self.a.nnz().saturating_mul(64));
         let mut applied = 0;
         for row in 0..self.rows.len() {

@@ -1,17 +1,16 @@
-//! Presolve entry point, working-model preparation, and result packing.
+//! Presolve driver and certificate handling.
 use crate::{
     executor::Executor,
-    matrix::linked::LinkedMatrix,
-    model::{Model, RowDomain, tape::Recovery},
-    postsolve::{Coordinates, OriginalMap, Postsolve, PrimalCertificate, SolutionRef},
-    problem::{Bounds, Cone, Constraint, Problem, row_indices},
-    result::{
-        Outcome, Phases, PresolveResult, ReducedProblem, Reductions, Size, Stats,
-        UnboundednessCertificate,
+    model::{
+        Input, Model, RowDomain,
+        tape::{Certificate, Recovery},
     },
+    postsolve::{OriginalMap, PrimalCertificate},
+    problem::Problem,
+    result::{Outcome, PresolveResult, Stats, UnboundednessCertificate},
+    rules,
     settings::Settings,
 };
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Longest budget the scheduler tracks. Larger settings mean no limit and
@@ -43,14 +42,16 @@ impl Default for Presolver {
 }
 
 impl Presolver {
-    /// Configure execution once. A thread count of 1 creates no worker threads;
-    /// 0 lets Rayon choose automatically. Pool creation errors are returned.
+    /// Normalize numerical settings and configure execution once.
+    /// A thread count of 1 creates no worker threads. Zero lets Rayon choose.
+    /// Pool creation errors are returned.
     pub fn new(settings: Settings) -> Result<Self, InitError> {
+        let settings = settings.normalized();
         let executor = Executor::new(settings.threads)?;
         Ok(Self { settings, executor })
     }
 
-    /// Immutable settings used for every call.
+    /// Effective settings after applying the documented defaults and limits.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -62,156 +63,68 @@ impl Presolver {
 
     /// Consume a problem, reusing this presolver's threads. The time budget and
     /// elapsed statistic start fresh for each call and exclude `Self::new`.
-    /// No constraint output matrices are built until explicitly exported.
-    /// Input validity is the caller's responsibility.
+    /// Use [`Problem::validate`] to check untrusted input before calling this method.
     pub fn presolve(&self, problem: Problem) -> PresolveResult {
-        presolve_owned(problem, &self.settings, &self.executor, Instant::now())
+        let start = Instant::now();
+        let deadline = start + self.settings.time_limit.min(MAX_BUDGET);
+        let (mut model, input) = Model::prepare(problem, &self.settings, Some(deadline));
+        let run = rules::run(&mut model, &self.executor, deadline);
+        finish(model, input, run, start)
     }
 }
 
-fn presolve_owned(
-    mut problem: Problem,
-    settings: &Settings,
-    executor: &Executor,
-    start: Instant,
-) -> PresolveResult {
-    let n = problem.c.len();
-    let free_bounds = problem.variable_bounds.is_empty();
-    // The caller's row tags, kept for certificates and the postsolve map
-    // after domains have been deleted.
-    let input_rows = row_indices(&problem.rows);
-    let budget = settings.time_limit.min(MAX_BUDGET);
-    let mut model = working_model(&mut problem, settings, start, budget);
-    let before = if input_rows.1.is_empty() {
-        // Every column is alive, every row linear, and the arena stores no
-        // explicit zeros, so the walk in `size` would reproduce these counts.
-        Size {
-            variables: n,
-            linear_rows: model.rows.len(),
-            conic_rows: 0,
-            a_nonzeros: model.a.nnz(),
-            g_nonzeros: 0,
-            p_nonzeros: model.objective.p.nnz(),
-        }
-    } else {
-        size(&model)
-    };
+fn finish(mut model: Model, input: Input, run: rules::Run, start: Instant) -> PresolveResult {
+    let terminal = run
+        .certificate
+        .and_then(|cert| certificate_outcome(&model, input.map(), cert));
+    let time_limit = model.settings.time_limit;
     let mut stats = Stats {
-        equalities: Default::default(),
-        elapsed: Duration::ZERO,
+        before: input.before,
+        after: None,
+        equalities: model.equality_stats,
+        reductions: std::mem::take(&mut model.reductions),
+        phases: run.phases,
+        quadratic_changed: model.objective.p.revision != 0,
+        parallel_comparisons: run.parallel_comparisons,
         time_limit_reached: false,
-        before,
-        after: Some(before),
-        parallel_comparisons: 0,
-        quadratic_changed: false,
-        reductions: Reductions::default(),
-        phases: Phases::default(),
+        elapsed: Duration::ZERO,
     };
-    let phases = model.run(budget.saturating_sub(start.elapsed()), executor);
-    stats.equalities = model.equality_stats;
-    stats.reductions = std::mem::take(&mut model.reductions);
-    stats.phases = model.phases;
-    stats.quadratic_changed = model.objective.p.revision != 0;
-    let outcome = match phases {
-        Err(certificate) => {
-            // Domains can have been deleted; use the caller's original row tags.
-            let original = OriginalMap {
-                columns: n,
-                linear: &input_rows.0,
-                conic: &input_rows.1,
-            };
-            match certificate.mode {
-                Recovery::PrimalInfeasibility => {
-                    stats.after = None;
-                    let (y, z, conic_dual) = original.gather_dual(&certificate.point);
-                    Outcome::Infeasible(PrimalCertificate { y, z, conic_dual })
-                }
-                Recovery::DualInfeasibility => match feasible_point(&model) {
-                    Some(mut point) => {
-                        stats.after = None;
-                        point.truncate(n);
-                        let ray = original.gather(certificate.point, Vec::new()).x;
-                        Outcome::Unbounded(UnboundednessCertificate { point, ray })
-                    }
-                    None => finish(model, problem, input_rows, free_bounds, before, &mut stats),
-                },
-                Recovery::Solution => unreachable!(),
-            }
-        }
-        Ok(phases) => {
-            stats.parallel_comparisons = phases.parallel_comparisons;
-            stats.time_limit_reached |= phases.time_limit;
-            finish(model, problem, input_rows, free_bounds, before, &mut stats)
+    let outcome = match terminal {
+        Some(outcome) => outcome,
+        None => {
+            let (outcome, after, quadratic_changed) = model.export(input);
+            stats.after = Some(after);
+            stats.quadratic_changed = quadratic_changed;
+            outcome
         }
     };
     stats.elapsed = start.elapsed();
-    stats.time_limit_reached |= stats.elapsed >= settings.time_limit;
+    stats.time_limit_reached = stats.elapsed >= time_limit;
     PresolveResult { outcome, stats }
 }
 
-/// Build the working model, taking the input's editable storage and objective.
-fn working_model(
-    problem: &mut Problem,
-    settings: &Settings,
-    start: Instant,
-    budget: Duration,
-) -> Model {
-    let n = problem.c.len();
-    let rows = problem
-        .rows
-        .iter()
-        .map(|&row| match row {
-            Constraint::Linear(b) => RowDomain::Linear(b),
-            Constraint::Cone { rhs, block } => RowDomain::Cone { rhs, block },
-        })
-        .collect();
-    let bounds = if problem.variable_bounds.is_empty() {
-        vec![Bounds::FREE; n]
-    } else {
-        std::mem::take(&mut problem.variable_bounds)
-    };
-    let a = &problem.a;
-    let a = LinkedMatrix::from_columns(a.rows(), a.columns(), |j| a.as_ref().column(j));
-    let mut model = Model::from_parts(a, problem.take_objective(), rows, bounds);
-    model.objective.constant = problem.c0;
-    model.configure(settings, start.checked_add(budget));
-    model.set_cones(problem.cones.clone());
-    model
-}
-
-/// Hand the input back untouched, or pack the reduced model.
-fn finish(
-    model: Model,
-    problem: Problem,
-    input_rows: (Vec<usize>, Vec<usize>),
-    free_bounds: bool,
-    before: Size,
-    stats: &mut Stats,
-) -> Outcome {
-    // With no edits this equals `before`, so both paths report the same size.
-    stats.after = Some(if model.revision == 0 {
-        before
-    } else {
-        size(&model)
-    });
-    if model.revision == 0 {
-        unchanged(model, problem, free_bounds)
-    } else {
-        pack(model, problem, input_rows, before)
+/// A recession ray only proves unboundedness if we also have a feasible point.
+/// Otherwise return the working problem through the usual export path.
+fn certificate_outcome(
+    model: &Model,
+    original: OriginalMap<'_>,
+    certificate: Certificate,
+) -> Option<Outcome> {
+    match certificate.mode {
+        Recovery::PrimalInfeasibility => {
+            let (y, z, conic_dual) = original.gather_dual(&certificate.point);
+            Some(Outcome::Infeasible(PrimalCertificate { y, z, conic_dual }))
+        }
+        Recovery::DualInfeasibility => {
+            let mut point = feasible_point(model)?;
+            point.truncate(original.columns);
+            let ray = original.gather(certificate.point, Vec::new()).x;
+            Some(Outcome::Unbounded(UnboundednessCertificate { point, ray }))
+        }
+        Recovery::Solution => unreachable!(),
     }
 }
 
-/// Return the input allocations; empty input bounds stay empty.
-fn unchanged(model: Model, mut problem: Problem, free_bounds: bool) -> Outcome {
-    problem.c = model.objective.c;
-    if !free_bounds {
-        problem.variable_bounds = model.bounds;
-    }
-    Outcome::Unchanged(problem)
-}
-
-/// Verify a cheap candidate only when a recession ray has been discovered.
-/// Failure to find a witness simply returns a reduced or unchanged problem.
 fn feasible_point(model: &Model) -> Option<Vec<f64>> {
     let mut p = model.point();
     for (j, b) in model.bounds.iter().enumerate() {
@@ -249,266 +162,4 @@ fn feasible_point(model: &Model) -> Option<Vec<f64>> {
     model.postsolve.recover(&mut p, Recovery::Solution);
     // Auxiliary columns are appended; the caller truncates to input dimensions.
     Some(p.x)
-}
-
-fn size(model: &Model) -> Size {
-    let mut size = Size {
-        variables: model.alive.iter().filter(|&&v| v).count(),
-        p_nonzeros: model.objective.p.nnz(),
-        ..Size::default()
-    };
-    for (i, row) in model.rows.iter().enumerate() {
-        match row {
-            RowDomain::Linear(_) => {
-                size.linear_rows += 1;
-                size.a_nonzeros += model.a.row(i).len();
-            }
-            RowDomain::Cone { .. } => {
-                size.conic_rows += 1;
-                size.g_nonzeros += model.a.row(i).len();
-            }
-            RowDomain::Deleted => (),
-        }
-    }
-    size
-}
-/// Surviving columns and rows of the working model, in stable indices, with
-/// the cone blocks that keep at least one coordinate.
-struct Survivors {
-    columns: Vec<usize>,
-    linear_rows: Vec<usize>,
-    conic_rows: Vec<usize>,
-    cones: Vec<Cone>,
-}
-
-fn survivors(model: &Model) -> Survivors {
-    let columns = (0..model.alive.len()).filter(|&j| model.alive[j]).collect();
-    let linear_rows = (0..model.rows.len())
-        .filter(|&i| matches!(model.rows[i], RowDomain::Linear(_)))
-        .collect();
-    let mut conic_rows = Vec::new();
-    let mut cones = Vec::new();
-    for (block, block_rows) in model.cone_rows.iter().enumerate() {
-        let surviving: Vec<_> = block_rows
-            .iter()
-            .copied()
-            .filter(|&i| matches!(model.rows[i], RowDomain::Cone { block: b, .. } if b == block))
-            .collect();
-        if !surviving.is_empty() {
-            cones.push(model.cones[block]);
-            conic_rows.extend(surviving);
-        }
-    }
-    Survivors {
-        columns,
-        linear_rows,
-        conic_rows,
-        cones,
-    }
-}
-
-/// Inverse of a compact-to-stable map; unmapped stable indices hold `usize::MAX`.
-fn inverse(map: &[usize], len: usize) -> Vec<usize> {
-    let mut out = vec![usize::MAX; len];
-    for (at, &j) in map.iter().enumerate() {
-        out[j] = at;
-    }
-    out
-}
-
-/// The recovery map takes the survivor index vectors and the model's tape.
-fn build_postsolve(
-    model: &mut Model,
-    (input_linear, input_conic): (Vec<usize>, Vec<usize>),
-    survivors: Survivors,
-    before: Size,
-) -> (Postsolve, Vec<Cone>) {
-    let coordinates = Coordinates {
-        compact_to_stable_columns: Arc::new(survivors.columns),
-        compact_to_stable_linear_rows: survivors.linear_rows,
-        compact_to_stable_conic_rows: survivors.conic_rows,
-    };
-    // Surviving cone coordinates keep their input position for slack copies.
-    let original_positions = if input_conic.is_empty() {
-        Vec::new()
-    } else {
-        inverse(&input_conic, model.rows.len())
-    };
-    let transformed: std::collections::HashSet<_> =
-        if coordinates.compact_to_stable_conic_rows.is_empty() {
-            std::collections::HashSet::new()
-        } else {
-            model
-                .postsolve
-                .records
-                .iter()
-                .filter_map(|record| {
-                    if let crate::model::tape::Record::SocAggregated { row, .. } = record {
-                        Some(*row)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
-    let direct_slacks = coordinates
-        .compact_to_stable_conic_rows
-        .iter()
-        .enumerate()
-        .filter(|&(_, i)| !transformed.contains(i))
-        .map(|(at, &i)| (original_positions[i], at))
-        .collect();
-    let postsolve = Postsolve {
-        total_columns: model.bounds.len(),
-        total_rows: model.rows.len(),
-        original_columns: before.variables,
-        tape: std::mem::take(&mut model.postsolve),
-        direct_slacks,
-        coordinates,
-        input_linear,
-        input_conic,
-    };
-    (postsolve, survivors.cones)
-}
-
-/// Pack the working model's survivors into a new problem. The input Hessian
-/// is reused when presolve neither edited it nor removed a column.
-fn compact_problem(
-    model: Model,
-    original: Problem,
-    coordinates: &Coordinates,
-    cones: Vec<Cone>,
-    before: Size,
-) -> Problem {
-    let compact_to_stable_columns = &coordinates.compact_to_stable_columns;
-    let stable_to_compact_columns = inverse(compact_to_stable_columns, model.alive.len());
-    let n = compact_to_stable_columns.len();
-    let p = if model.objective.p.revision == 0
-        && compact_to_stable_columns
-            .iter()
-            .copied()
-            .eq(0..before.variables)
-    {
-        original.p
-    } else if original.p.is_some() || model.objective.p.nnz() != 0 {
-        Some(
-            model
-                .objective
-                .p
-                .pack_upper(compact_to_stable_columns, &stable_to_compact_columns),
-        )
-    } else {
-        None
-    };
-    let mut c = model.objective.c;
-    let mut bounds = model.bounds;
-    for (j, &old) in compact_to_stable_columns.iter().enumerate() {
-        c[j] = c[old];
-        bounds[j] = bounds[old];
-    }
-    c.truncate(n);
-    bounds.truncate(n);
-    let packed_rows: Vec<usize> = coordinates
-        .compact_to_stable_linear_rows
-        .iter()
-        .chain(&coordinates.compact_to_stable_conic_rows)
-        .copied()
-        .collect();
-    let mut domains = Vec::new();
-    for &i in &coordinates.compact_to_stable_linear_rows {
-        let RowDomain::Linear(b) = model.rows[i] else {
-            unreachable!()
-        };
-        domains.push(Constraint::Linear(b));
-    }
-    let mut block_index = 0;
-    let mut last_block = None;
-    for &i in &coordinates.compact_to_stable_conic_rows {
-        let RowDomain::Cone { rhs, block } = model.rows[i] else {
-            unreachable!()
-        };
-        if last_block.is_some_and(|b| b != block) {
-            block_index += 1;
-        }
-        last_block = Some(block);
-        domains.push(Constraint::Cone {
-            rhs,
-            block: block_index,
-        });
-    }
-    Problem {
-        p,
-        c,
-        c0: model.objective.constant,
-        variable_bounds: bounds,
-        rows: domains,
-        cones,
-        a: model.a.pack(&packed_rows, &stable_to_compact_columns, n),
-    }
-}
-
-fn pack(
-    mut model: Model,
-    original: Problem,
-    input_rows: (Vec<usize>, Vec<usize>),
-    before: Size,
-) -> Outcome {
-    let survivors = survivors(&model);
-    let (postsolve, cones) = build_postsolve(&mut model, input_rows, survivors, before);
-    let coordinates = &postsolve.coordinates;
-    if coordinates.compact_to_stable_columns.is_empty()
-        && coordinates.compact_to_stable_linear_rows.is_empty()
-        && coordinates.compact_to_stable_conic_rows.is_empty()
-    {
-        return Outcome::Solved(postsolve.recover_solution(SolutionRef {
-            x: &[],
-            y: &[],
-            z: &[],
-            conic_dual: &[],
-            conic_slack: &[],
-        }));
-    }
-    let problem = compact_problem(model, original, &postsolve.coordinates, cones, before);
-    Outcome::Reduced(Box::new(ReducedProblem { problem, postsolve }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::matrix::CscMatrix;
-    #[test]
-    fn auxiliary_replacing_an_original_column_rebuilds_the_hessian() {
-        let p = CscMatrix::from_triplets(2, 2, vec![0, 1], vec![0, 1], vec![2., 3.]).unwrap();
-        let mut original = Problem {
-            p: Some(p),
-            c: vec![0.; 2],
-            c0: 0.,
-            a: CscMatrix::from_parts(1, 2, vec![0, 1, 2], vec![0, 0], vec![1., 1.]),
-            rows: vec![Constraint::Linear(Bounds {
-                lower: f64::NEG_INFINITY,
-                upper: 2.,
-            })],
-            variable_bounds: vec![],
-            cones: vec![],
-        };
-        let mut model = Model::from_parts(
-            LinkedMatrix::from_columns(1, 2, |j| original.a.as_ref().column(j)),
-            original.take_objective(),
-            vec![RowDomain::Linear(Bounds {
-                lower: f64::NEG_INFINITY,
-                upper: 2.,
-            })],
-            vec![Bounds::FREE; 2],
-        );
-        let before = size(&model);
-        assert!(model.fix(0, 1.));
-        model.add_variable(Bounds::FREE);
-        let Outcome::Reduced(r) = pack(model, original, (vec![0], vec![]), before) else {
-            panic!()
-        };
-        let p = r.problem.p.as_ref().unwrap().as_ref();
-        assert_eq!(p.column(0).collect::<Vec<_>>(), [(0, 3.)]);
-        assert_eq!(p.column(1).count(), 0);
-        assert_eq!(r.problem.c0, 1.);
-    }
 }

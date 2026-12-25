@@ -57,6 +57,45 @@ fn reductions_are_credited_to_the_rule_that_applied_them() {
 }
 
 #[test]
+fn tightest_row_receives_the_bound_multiplier() {
+    // A small change in x can still cause a large change in the dual objective.
+    for sign in [1., -1.] {
+        let side = |b| {
+            if sign > 0. {
+                Bounds {
+                    lower: b,
+                    ..Bounds::FREE
+                }
+            } else {
+                Bounds {
+                    upper: -b,
+                    ..Bounds::FREE
+                }
+            }
+        };
+        let cost = sign * 1e9;
+        let p = Problem {
+            p: None,
+            c: vec![cost],
+            c0: 0.,
+            a: CscMatrix::from_parts(2, 1, vec![0, 2], vec![0, 1], vec![1., 1.]),
+            rows: vec![
+                Constraint::Linear(side(2e-9)),
+                Constraint::Linear(side(5e-9)),
+            ],
+            variable_bounds: vec![side(0.)],
+            cones: vec![],
+        };
+        let Outcome::Solved(s) = Presolver::default().presolve(p).outcome else {
+            panic!()
+        };
+        assert_eq!(s.x, [sign * 5e-9]);
+        assert_eq!(s.y, [0., cost]);
+        assert_eq!(s.z, [0.]);
+    }
+}
+
+#[test]
 fn relaxed_bounds_are_counted_without_a_tape_record() {
     // Minimize x0 - x1 subject to x0 + x1 <= 2 and x0 - x1 >= -5 with x0 in
     // [0, 2] and x1 in [0, 3]. Only redundant-bound removal is enabled. The

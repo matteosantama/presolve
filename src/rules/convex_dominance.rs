@@ -153,8 +153,7 @@ impl Model {
         }
         // Stage the whole pass before changing the model. Sparse local pruning
         // can alter the solver trajectory without reducing its matrix work
-        // appreciably. Use the caller's convex-dominance reduction threshold;
-        // the aggressive preset uses zero to accept every nonempty plan.
+        // appreciably. Apply the convex-dominance threshold to the whole batch.
         // These columns have no Hessian entries, so the projected work reduction
         // is exactly their A entries, with no fill or coefficient changes.
         if Instant::now() >= deadline

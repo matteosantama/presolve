@@ -102,6 +102,11 @@ impl Model {
                 counts[color] += 1;
             }
         }
+        let mut first = if !ROW {
+            vec![usize::MAX; own.len()]
+        } else {
+            vec![]
+        };
         let mut next_color = 0usize;
         for (i, &color) in own.iter().enumerate() {
             if i % 256 == 0 && Instant::now() >= deadline {
@@ -133,6 +138,24 @@ impl Model {
                 result[i] = next_color;
                 next_color += 1;
                 continue;
+            }
+            // Matching in traversal order is sufficient for equal multiset
+            // signatures. Other orders still go through the usual sort.
+            if !ROW {
+                let j = first[color];
+                if j == usize::MAX {
+                    first[color] = i;
+                } else if self.a.column(j).len() == length
+                    && self
+                        .a
+                        .column(i)
+                        .iter()
+                        .zip(self.a.column(j).iter())
+                        .all(|((a, x), (b, y))| opposite[a] == opposite[b] && x == y)
+                {
+                    result[i] = result[j];
+                    continue;
+                }
             }
             let mut signature = Vec::with_capacity(length);
             if ROW {
@@ -312,13 +335,7 @@ impl Model {
         for (group, cost) in column_groups.iter().zip(costs) {
             self.objective.c[group[0]] = cost;
             for &j in &group[1..] {
-                debug_assert!(self.a.column(j).is_empty());
-                self.objective.c[j] = 0.0;
-                // Even an empty supplied Hessian has the original dimensions.
-                // Invalidate reuse when folding changes the variable indexing.
-                self.objective.p.remove_variable(j);
-                self.alive[j] = false;
-                self.revision += 1;
+                self.deactivate_column(j);
             }
         }
         self.record(Record::LpFold {

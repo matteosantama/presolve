@@ -134,6 +134,32 @@ pub(crate) struct Activity {
 }
 
 impl Activity {
+    /// No row can have this many infinite terms. Using the count as a marker
+    /// keeps the cache at two extremes per row without an extra validity flag.
+    pub(super) const STALE: Self = Self {
+        min: Extreme {
+            sum: 0.0,
+            infinite: usize::MAX,
+        },
+        max: Extreme {
+            sum: 0.0,
+            infinite: 0,
+        },
+    };
+
+    #[inline]
+    pub(super) fn is_stale(&self) -> bool {
+        self.min.infinite == Self::STALE.min.infinite
+    }
+
+    /// Recompute on the next query if an incremental update loses precision.
+    #[inline]
+    pub(super) fn shift_bound(&mut self, a: f64, old: Bounds, new: Bounds) {
+        if !self.is_stale() && !self.replace_bound(a, old, new) {
+            *self = Self::STALE;
+        }
+    }
+
     /// An activity that yields no finite extreme, for callers that decline to
     /// recompute a residual.
     pub const UNKNOWN: Self = Self {
@@ -213,7 +239,7 @@ impl Activity {
     }
 
     #[inline]
-    pub fn replace_bound(&mut self, a: f64, old: Bounds, new: Bounds) -> bool {
+    fn replace_bound(&mut self, a: f64, old: Bounds, new: Bounds) -> bool {
         if old.lower == new.lower {
             let extreme = if a > 0.0 {
                 &mut self.max

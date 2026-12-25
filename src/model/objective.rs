@@ -3,17 +3,10 @@
 //! Sparse quadratic objective updates under affine transformations.
 //! Every affine substitution applies P' = T^T P T, c' = T^T(c+P d).
 
+use super::SubstitutionFailure;
+use crate::arithmetic::exact_product;
 use crate::matrix::sparse::{Coefficient, Entries, SymmetricMatrix};
 use std::time::Instant;
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SubstitutionFailure {
-    Numerical,
-    ConstraintFill,
-    QuadraticFill,
-    HessianGrowth,
-    Deadline,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Gradient {
@@ -55,6 +48,149 @@ impl Scratch {
         self.quadratic.clear();
         self.values.clear();
     }
+    fn stage_linear(
+        &mut self,
+        p: &SymmetricMatrix,
+        c: &[f64],
+        k: usize,
+        offset: f64,
+        diagonal: f64,
+        slopes: &[(usize, f64)],
+    ) {
+        let curved = !p.column(k).is_empty();
+        // Merge the two sorted supports once. The LP path stages only its
+        // linear coefficients, without constructing quadratic scratch data.
+        let mut column = p.column(k).iter().filter(|&(j, _)| j != k).peekable();
+        let mut slopes = slopes.iter().copied().peekable();
+        while column.peek().is_some() || slopes.peek().is_some() {
+            let pj = column.peek().map_or(usize::MAX, |e| e.0);
+            let sj = slopes.peek().map_or(usize::MAX, |e| e.0);
+            let j = pj.min(sj);
+            let curvature = if pj == j {
+                column.next().unwrap().1
+            } else {
+                0.0
+            };
+            let slope = if sj == j {
+                slopes.next().unwrap().1
+            } else {
+                0.0
+            };
+            let mut linear = c[j];
+            if pj == j {
+                linear += offset * curvature;
+            }
+            if sj == j {
+                linear += (c[k] + diagonal * offset) * slope;
+            }
+            self.linear.push((j, linear));
+            if curved {
+                let at = self.affected.len();
+                self.affected.push(Affected {
+                    column: j,
+                    curvature,
+                    slope,
+                    has_slope: sj == j,
+                });
+                if pj == j {
+                    self.curvature_indices.push(at);
+                }
+                if sj == j {
+                    self.slope_indices.push(at);
+                }
+            }
+        }
+    }
+
+    /// Check new positions before staging changes to existing coefficients.
+    /// Each pass visits the affected upper triangle in increasing column order.
+    fn stage_quadratic(
+        &mut self,
+        p: &SymmetricMatrix,
+        k: usize,
+        diagonal: f64,
+        max_fill: usize,
+        allow_growth: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(), SubstitutionFailure> {
+        let mut added = 0;
+        let mut removed = 2 * p.column(k).len() - usize::from(diagonal != 0.0);
+        let mut visits = 0usize;
+        for missing in [true, false] {
+            for (j, a) in self.affected.iter().enumerate() {
+                let use_slopes = a.curvature != 0.0 || (diagonal != 0.0 && a.has_slope);
+                let use_curvature = a.has_slope;
+                let mut row = p.upper_row(a.column);
+                let mut update = |l: usize| {
+                    visits += 1;
+                    if visits.is_multiple_of(1024) && deadline.is_some_and(|d| Instant::now() >= d)
+                    {
+                        return Err(SubstitutionFailure::Deadline);
+                    }
+                    let b = &self.affected[l];
+                    let (old, coefficient) = row.advance_to_entry(b.column);
+                    if (old == 0.0) != missing {
+                        return Ok(());
+                    }
+                    let value = old
+                        + a.curvature * b.slope
+                        + a.slope * b.curvature
+                        + diagonal * a.slope * b.slope;
+                    if !value.is_finite() {
+                        return Err(SubstitutionFailure::Numerical);
+                    }
+                    // Cancellation in Pⱼⱼ + 2tPⱼₖ + t²Pₖₖ can erase positive
+                    // curvature. Within roundoff, accept only a proven null
+                    // direction of the original 2×2 principal block.
+                    if j == l
+                        && value <= 8.0 * f64::EPSILON * old
+                        && !(value == 0.0
+                            && exact_product(diagonal, a.slope) == Some(-a.curvature)
+                            && exact_product(a.curvature, a.slope) == Some(-old))
+                    {
+                        return Err(SubstitutionFailure::Numerical);
+                    }
+                    let count = if j == l { 1 } else { 2 };
+                    if old == 0.0 && value != 0.0 {
+                        added += count;
+                        if added > max_fill {
+                            return Err(SubstitutionFailure::QuadraticFill);
+                        }
+                    } else if old != 0.0 && value == 0.0 {
+                        removed += count;
+                    }
+                    if value != old {
+                        if value != 0.0
+                            && let Some(coefficient) = coefficient
+                        {
+                            self.values.push((coefficient, value));
+                        } else {
+                            self.quadratic.push((a.column, b.column, value));
+                        }
+                    }
+                    Ok(())
+                };
+
+                if use_slopes && use_curvature {
+                    (j..self.affected.len()).try_for_each(update)?;
+                } else {
+                    let indices = if use_slopes {
+                        &self.slope_indices
+                    } else {
+                        &self.curvature_indices
+                    };
+                    let start = indices.partition_point(|&l| l < j);
+                    for &l in &indices[start..] {
+                        update(l)?;
+                    }
+                }
+            }
+        }
+        if !allow_growth && added > removed {
+            return Err(SubstitutionFailure::HessianGrowth);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -91,180 +227,39 @@ impl Objective {
         max_fill: usize,
         allow_growth: bool,
         deadline: Option<Instant>,
-    ) -> Option<Gradient> {
-        self.try_substitute(k, offset, slopes, max_fill, allow_growth, deadline)
-            .ok()
-    }
-
-    pub fn try_substitute(
-        &mut self,
-        k: usize,
-        offset: f64,
-        slopes: &[(usize, f64)],
-        max_fill: usize,
-        allow_growth: bool,
-        deadline: Option<Instant>,
     ) -> Result<Gradient, SubstitutionFailure> {
         assert!(slopes.iter().all(|&(j, _)| j != k));
         debug_assert!(slopes.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        let mut scratch = std::mem::take(&mut self.scratch);
+        let gradient = self.gradient(k);
+        let diagonal = self.p.get(k, k);
+        let constant = self.constant + self.c[k] * offset + 0.5 * diagonal * offset * offset;
+        if !constant.is_finite() || !offset.is_finite() {
+            return Err(SubstitutionFailure::Numerical);
+        }
+
+        let scratch = &mut self.scratch;
         scratch.clear();
-        let result = (|| {
-            let gradient = self.gradient(k);
-            let diagonal = self.p.get(k, k);
-            let constant = self.constant + self.c[k] * offset + 0.5 * diagonal * offset * offset;
-            if !constant.is_finite() || !offset.is_finite() {
-                return Err(SubstitutionFailure::Numerical);
-            }
-            let curved = !self.p.column(k).is_empty();
-            // Merge the two sorted supports once. The LP path stages only its
-            // linear coefficients, without constructing quadratic scratch data.
-            let mut p = self.p.column(k).iter().filter(|&(j, _)| j != k).peekable();
-            let mut slopes = slopes.iter().copied().peekable();
-            while p.peek().is_some() || slopes.peek().is_some() {
-                let pj = p.peek().map_or(usize::MAX, |e| e.0);
-                let sj = slopes.peek().map_or(usize::MAX, |e| e.0);
-                let j = pj.min(sj);
-                let curvature = if pj == j { p.next().unwrap().1 } else { 0.0 };
-                let slope = if sj == j {
-                    slopes.next().unwrap().1
-                } else {
-                    0.0
-                };
-                let mut linear = self.c[j];
-                if pj == j {
-                    linear += offset * curvature;
-                }
-                if sj == j {
-                    linear += (self.c[k] + diagonal * offset) * slope;
-                }
-                scratch.linear.push((j, linear));
-                if curved {
-                    let at = scratch.affected.len();
-                    scratch.affected.push(Affected {
-                        column: j,
-                        curvature,
-                        slope,
-                        has_slope: sj == j,
-                    });
-                    if pj == j {
-                        scratch.curvature_indices.push(at);
-                    }
-                    if sj == j {
-                        scratch.slope_indices.push(at);
-                    }
-                }
-            }
-            let mut added = 0;
-            let mut removed = 2 * self.p.column(k).len() - usize::from(diagonal != 0.0);
-            let mut visits = 0usize;
-            // Pairs arrive with `l` increasing for each `j`, so the existing
-            // coefficient comes from a cursor over the upper half of Hessian row `j`
-            // rather than a binary search per pair. The cursor restarts if a
-            // request ever steps backwards, so the value read is always the
-            // stored one.
-            let mut row = self.p.upper_row(k);
-            let mut row_of = usize::MAX;
-            let mut previous = None;
-            // Expand at both call sites: an outlined closure saves registers and
-            // reloads captures for every pair in this quadratic loop.
-            macro_rules! update {
-                ($j:expr, $l:expr, $missing:expr) => {{
-                    let (j, l, missing) = ($j, $l, $missing);
-                    'update: {
-                        visits += 1;
-                        if visits.is_multiple_of(1024)
-                            && deadline.is_some_and(|d| Instant::now() >= d)
-                        {
-                            break 'update Err(SubstitutionFailure::Deadline);
-                        }
-                        let a = &scratch.affected[j];
-                        let b = &scratch.affected[l];
-                        if row_of != j || previous.is_some_and(|last| last >= b.column) {
-                            row_of = j;
-                            row = self.p.upper_row(a.column);
-                        }
-                        previous = Some(b.column);
-                        let (old, coefficient) = row.advance_to_entry(b.column);
-                        // Each unordered candidate occurs once in each pass. Reject
-                        // excessive fill before staging updates to existing positions.
-                        if (old == 0.0) != missing {
-                            break 'update Ok(());
-                        }
-                        let value = old
-                            + a.curvature * b.slope
-                            + a.slope * b.curvature
-                            + diagonal * a.slope * b.slope;
-                        if !value.is_finite() {
-                            break 'update Err(SubstitutionFailure::Numerical);
-                        }
-                        let count = if j == l { 1 } else { 2 };
-                        if old == 0.0 && value != 0.0 {
-                            added += count;
-                            if added > max_fill {
-                                break 'update Err(SubstitutionFailure::QuadraticFill);
-                            }
-                        } else if old != 0.0 && value == 0.0 {
-                            removed += count;
-                        }
-                        if value != old {
-                            if value != 0.0
-                                && let Some(coefficient) = coefficient
-                            {
-                                scratch.values.push((coefficient, value));
-                            } else {
-                                scratch.quadratic.push((a.column, b.column, value));
-                            }
-                        }
-                        Ok(())
-                    }
-                }};
-            }
-            for missing in [true, false] {
-                for (j, a) in scratch.affected.iter().enumerate() {
-                    let use_slopes = a.curvature != 0.0 || (diagonal != 0.0 && a.has_slope);
-                    let use_curvature = a.has_slope;
-                    if use_slopes && use_curvature {
-                        for l in j..scratch.affected.len() {
-                            update!(j, l, missing)?;
-                        }
-                    } else {
-                        let indices = if use_slopes {
-                            &scratch.slope_indices
-                        } else if use_curvature {
-                            &scratch.curvature_indices
-                        } else {
-                            continue;
-                        };
-                        let start = indices.partition_point(|&l| l < j);
-                        for &l in &indices[start..] {
-                            update!(j, l, missing)?;
-                        }
-                    }
-                }
-            }
-            if !allow_growth && added > removed {
-                return Err(SubstitutionFailure::HessianGrowth);
-            }
-            if scratch.linear.iter().any(|e| !e.1.is_finite()) {
-                return Err(SubstitutionFailure::Numerical);
-            }
-            // No affected pair contains k. Update live slots before deleting k
-            // or inserting/cancelling entries, any of which may compact the arena.
-            self.p.update_values(&scratch.values);
-            self.p.remove_variable(k);
-            self.c[k] = 0.0;
-            for &(j, c) in &scratch.linear {
-                self.c[j] = c;
-            }
-            for &(j, l, p) in &scratch.quadratic {
-                self.p.set(j, l, p);
-            }
-            self.constant = constant;
-            Ok(gradient)
-        })();
-        self.scratch = scratch;
-        result
+        scratch.stage_linear(&self.p, &self.c, k, offset, diagonal, slopes);
+        if !scratch.slope_indices.is_empty() {
+            scratch.stage_quadratic(&self.p, k, diagonal, max_fill, allow_growth, deadline)?;
+        }
+        if scratch.linear.iter().any(|e| !e.1.is_finite()) {
+            return Err(SubstitutionFailure::Numerical);
+        }
+
+        // No affected pair contains k. Update live slots before deleting k
+        // or inserting/cancelling entries, any of which may compact the arena.
+        self.p.update_values(&scratch.values);
+        self.p.remove_variable(k);
+        self.c[k] = 0.0;
+        for &(j, c) in &scratch.linear {
+            self.c[j] = c;
+        }
+        for &(j, l, p) in &scratch.quadratic {
+            self.p.set(j, l, p);
+        }
+        self.constant = constant;
+        Ok(gradient)
     }
 
     /// Parallel-column aggregation is exact for a QP only when its objective
@@ -293,11 +288,6 @@ impl Objective {
                 .column(k)
                 .iter()
                 .all(|(r, a)| near(a, ratio * self.p.get(r, j)))
-    }
-
-    pub fn aggregate(&mut self, column: usize) {
-        self.p.remove_variable(column);
-        self.c[column] = 0.0;
     }
 }
 
@@ -346,7 +336,7 @@ mod tests {
                 transform[k][j] = a;
             }
             objective
-                .try_substitute(k, 2., &slopes, usize::MAX, true, None)
+                .substitute(k, 2., &slopes, usize::MAX, true, None)
                 .unwrap();
             for j in 0..n {
                 let c: f64 = (0..n)
@@ -373,12 +363,12 @@ mod tests {
         objective.p.set(0, 0, 1.);
         let slopes: Vec<_> = (1..n).map(|j| (j, 1.)).collect();
         assert!(matches!(
-            objective.try_substitute(0, 2., &slopes, 0, true, None),
+            objective.substitute(0, 2., &slopes, 0, true, None),
             Err(SubstitutionFailure::QuadraticFill)
         ));
         assert_eq!(objective.p.nnz(), 1);
         objective
-            .try_substitute(0, 2., &slopes, usize::MAX, true, None)
+            .substitute(0, 2., &slopes, usize::MAX, true, None)
             .unwrap();
         for j in 1..n {
             for l in 1..n {
@@ -403,7 +393,7 @@ mod tests {
         assert!(
             objective
                 .substitute(0, 3.0, &slopes, 0, false, None)
-                .is_some()
+                .is_ok()
         );
         assert_eq!(objective.constant, 6.0);
         assert_eq!(objective.p.nnz(), 0);
@@ -412,7 +402,7 @@ mod tests {
         assert!(
             objective
                 .substitute(0, 0.0, &slopes, 64, false, None)
-                .is_none()
+                .is_err()
         );
         assert_eq!(objective.p.nnz(), 1);
     }
@@ -445,7 +435,7 @@ mod tests {
             assert!(
                 objective
                     .substitute(0, 2.0, &[(1, -1.0), (2, -1.0)], 64, false, None)
-                    .is_none()
+                    .is_err()
             );
             assert_eq!(objective.c, original.c);
             assert_eq!(objective.constant, original.constant);
@@ -474,7 +464,7 @@ mod tests {
         assert!(
             objective
                 .substitute(0, 2., &[(1, -1.), (2, -1.)], usize::MAX, true, None)
-                .is_some()
+                .is_ok()
         );
         for y in [-2., 0., 3.] {
             for z in [-3., 0., 2.] {
@@ -494,7 +484,7 @@ mod tests {
         let slopes: Vec<_> = (1..65).map(|j| (j, 1.)).collect();
         assert!(
             wide.substitute(0, 2., &slopes, usize::MAX, true, Some(Instant::now()))
-                .is_none()
+                .is_err()
         );
         assert_eq!(wide.p.nnz(), 1);
         assert_eq!(wide.p.get(0, 0), 1.);
@@ -530,7 +520,7 @@ mod tests {
             assert!(
                 objective
                     .substitute(0, 2.0, &slopes, 64, false, None)
-                    .is_some()
+                    .is_ok()
             );
             assert_eq!(objective.p.nnz(), expected_nnz);
             assert!(objective.p.nnz() <= original.p.nnz());
@@ -562,7 +552,7 @@ mod tests {
         assert!(
             objective
                 .substitute(0, 0.0, &[(1, -1.0), (2, 1.0), (3, 1.0)], 64, false, None)
-                .is_some()
+                .is_ok()
         );
         assert_eq!(objective.p.nnz(), 4);
         assert!(objective.p.row(1).is_empty());
@@ -592,7 +582,7 @@ mod tests {
         assert!(
             objective
                 .substitute(0, 2.0, &[(1, 0.5), (2, 0.5)], 64, false, None)
-                .is_some()
+                .is_ok()
         );
         assert_eq!(objective.p.nnz(), 2);
         assert_eq!(objective.p.get(1, 2), 0.0);
@@ -628,7 +618,7 @@ mod tests {
         for k in 0..65 {
             let slopes = [(k + 1, -0.5), (k + 2, 0.25)];
             objective
-                .try_substitute(k, 0., &slopes, usize::MAX, true, None)
+                .substitute(k, 0., &slopes, usize::MAX, true, None)
                 .unwrap();
             let mut next = vec![0.; n * n];
             let slope = |j| {

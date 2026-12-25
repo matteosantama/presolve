@@ -25,6 +25,31 @@ fn problem() -> Problem {
     }
 }
 
+#[test]
+fn nearly_flat_quadratic_is_not_a_recession_direction() {
+    // Substituting x = −(1−δ)y in ½(x+y)² − y leaves ½δ²y² − y.
+    let mut p = problem();
+    p.p.as_mut().unwrap().values_mut()[2] = 1.;
+    p.c = vec![0., -1.];
+    p.rows[0] = Constraint::Linear(Bounds::fixed(0.));
+    p.a = CscMatrix::from_parts(1, 2, vec![0, 1, 2], vec![0, 0], vec![1., 1.]);
+    for delta in [2_f64.powi(-28), -2_f64.powi(-28)] {
+        p.a.values_mut()[1] = 1. - delta;
+        assert!(matches!(
+            Presolver::default().presolve(p.clone()).outcome,
+            Outcome::Unchanged(_)
+        ));
+    }
+
+    // An exact cancellation still permits the ray (−1, 1).
+    p.a.values_mut()[1] = 1.;
+    let Outcome::Unbounded(c) = Presolver::default().presolve(p).outcome else {
+        panic!()
+    };
+    assert_eq!(c.ray[0] + c.ray[1], 0.);
+    assert!(c.ray[1] > 0.);
+}
+
 fn only(rules: Rules) -> Settings {
     Settings {
         rules,

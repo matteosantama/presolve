@@ -258,8 +258,8 @@ impl Model {
                 fill += usize::from(old_root == 0.0);
                 // A conservative aggregate cap never grants more fill than a
                 // single allowed pivot. Rejected batches fall back unchanged.
-                if !self.settings.allow_unit_doubleton_fill
-                    && fill > self.settings.substitution_fill
+                if !self.settings.substitution.allow_unit_doubleton_fill
+                    && fill > self.settings.substitution.max_fill
                 {
                     return false;
                 }
@@ -287,13 +287,12 @@ impl Model {
         for &i in chain_rows {
             updates.push((i, Vec::new(), RowDomain::Deleted));
         }
-        for step in &steps {
-            self.alive[step.column] = false;
-            self.objective.c[step.column] = 0.0;
-        }
         self.objective.c[root] = cost;
         self.objective.constant = constant;
         self.replace_rows_batch(updates);
+        for step in &steps {
+            self.deactivate_column(step.column);
+        }
         self.record(Record::DoubletonChain { steps });
         true
     }
@@ -402,8 +401,8 @@ mod tests {
             let (mut model, _) = fixture(1.0);
             let entries: Entries = model.a.row(16).iter().filter(|&(j, _)| j != 0).collect();
             model.replace_rows_batch(vec![(16, entries, model.rows[16])]);
-            model.settings.substitution_fill = 0;
-            model.settings.allow_unit_doubleton_fill = enabled;
+            model.settings.substitution.max_fill = 0;
+            model.settings.substitution.allow_unit_doubleton_fill = enabled;
             let before = model.a.nnz();
             model.batch_doubleton_chains(&(0..16).collect::<Vec<_>>());
             if enabled {
@@ -438,7 +437,7 @@ mod tests {
             assert_eq!(model.alive.iter().filter(|&&a| a).count(), 2);
             assert_eq!(model.a.nnz(), 4);
             let mut warm = original.clone();
-            model.postsolve.reduce_point(&mut warm);
+            model.postsolve.reduce_point(&mut warm, &mut []);
             stationary(&model, &warm, true);
             assert_eq!(
                 model.objective.constant
@@ -524,8 +523,8 @@ mod tests {
                     }
                 }
                 1 => {
-                    model.settings.substitution_fill = 0;
-                    model.settings.allow_unit_doubleton_fill = false;
+                    model.settings.substitution.max_fill = 0;
+                    model.settings.substitution.allow_unit_doubleton_fill = false;
                 }
                 2 => model.rows[3] = RowDomain::Linear(Bounds::fixed(f64::MAX)),
                 3 => model.deadline = Some(Instant::now()),
@@ -661,7 +660,7 @@ mod tests {
                 rows.clone(),
                 bounds,
             );
-            model.settings.substitution_fill = limit;
+            model.settings.substitution.max_fill = limit;
             model.batch_doubleton_chains(&(0..n - 1).collect::<Vec<_>>());
             assert_eq!(model.revision, 0);
             assert!(model.postsolve.records.is_empty());

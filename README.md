@@ -4,12 +4,11 @@ Sparse presolve and postsolve for convex quadratic and conic optimization in Rus
 The library simplifies a problem before it reaches a solver, then maps solutions
 and certificates back to the original variables and constraints.
 
-This README catalogs the implemented rules, their applicability, and how they
-interact. Core cleanup and reduction rules are enabled by default; the bounded
-equality-dependency pass, dual propagation, and dominated columns are enabled by
-the aggressive preset. Defaults include structural LP reductions and final row
-cleanup while retaining finite work budgets and no Hessian growth.
-Optional rules have independent switches.
+The default settings enable structural LP reductions and a final parallel-row
+scan. Standard substitutions limit fill and reject net growth in Hessian
+nonzeros by default. Squared-norm epigraph elimination can add diagonal
+entries to the Hessian. Equality dependency checks, dual propagation, and
+dominated columns can be enabled independently.
 
 ## Installation
 
@@ -44,14 +43,17 @@ these two row domains for readability.
   a constraint. An incident conic row conservatively locks both directions.
 - **Fill** means newly introduced nonzero coefficients during a transformation.
 
-The caller validates dimensions, sparse structure, finite coefficients, bound
-consistency, convexity, and cone geometry. Supply only the upper triangle of `P`.
-Empty `variable_bounds` means all variables are free. See
+Supply only the upper triangle of `P`. Empty `variable_bounds` means all
+variables are free. Call `problem.validate()?` to check dimensions, CSC
+structure, finite data, bounds, and cone blocks before presolve or conic
+export. Both operations skip this scan. Each cone block must occupy consecutive
+rows, but blocks may appear in any order. The caller remains responsible for
+convexity and the geometry of opaque cones. See
 [problem data](src/problem/mod.rs) and [cone conventions](src/problem/cone.rs).
 
 ## Rule catalog
 
-The switch names below are fields of [`settings::Rules`](src/settings.rs).
+The switch names below are fields of [`settings::Rules`](src/settings/rules.rs).
 An enabled rule still checks its structural, numerical, and work limits before
 applying. Several rules can perform the same underlying operation: for example,
 turning off `fixed_variables` does not prevent `empty_columns` or `dual_fixing`
@@ -72,15 +74,20 @@ from fixing a variable themselves.
 | Substitution | `doubleton_equalities` | Eliminate one variable from a two-variable equality. |
 | Substitution | `implied_free_equalities` | Prove pivot bounds implied by an equality before eliminating the variable. |
 | Substitution | `short_equalities` | Substitute from equalities under configurable candidate and fill limits. |
+| Substitution | [`repeated_paths`](src/rules/paths.rs) | Collapse repeated x ≤ tᵢ ≤ y paths with free, unpriced intermediate variables. Requires `parallel_rows`. |
+| Substitution | [`quadratic_residuals`](src/rules/residuals.rs) | Substitute t = ax + by into an isolated square, permitting local Hessian growth within the fill cap. |
 | Redundancy | `convex_dominance` | Remove nonnegative linear columns dominated by convex combinations. |
 | Redundancy | `network_equalities` | Remove exact dependencies in balanced incidence equalities. |
 | Redundancy | `equality_dependencies` | Remove exact linear combinations of equalities using a bounded scratch basis. |
+| Redundancy | [`redundant_inequalities`](src/rules/inequalities.rs) | Remove short inequalities implied by two other rows. Off by default. |
 | Parallel structure | `lp_folding` | Compress an LP using verified equitable partitions. |
 | Parallel structure | `parallel_rows` | Merge proportional linear constraints. |
 | Parallel structure | `parallel_columns` | Aggregate interchangeable variables or exploit objective dominance. |
 | Parallel structure | `dominated_columns` | Fix a linear column whose weight can always shift onto another column. |
+| Parallel structure | [`covering_columns`](src/rules/covering.rs) | Open safely restorable LP bounds and transfer dominated covering variables. Off by default. |
 | Matrix sparsity | `sparsification` | Cancel shared coefficients between linear rows. |
 | Cone geometry | `cones` | Simplify constant blocks and recognized structural cone patterns. |
+| Cone geometry | [`soc_redundancy`](src/rules/cones/redundancy.rs) | Remove inequalities implied by radius caps or constant-head SOCs. Off by default. |
 
 ### Local cleanup
 
@@ -108,8 +115,8 @@ from all rows but coupled through `P` with `pⱼⱼ > 0` has the closed-form
 minimizer `xⱼ = -(cⱼ + Σₖ pⱼₖ xₖ)/pⱼⱼ`. Substituting this affine expression is
 the Schur complement `P′ = P₋ⱼ - pⱼpⱼᵀ/pⱼⱼ`, `c′ = c₋ⱼ - cⱼpⱼ/pⱼⱼ`, and
 `c₀′ = c₀ - cⱼ²/(2pⱼⱼ)`, applied through the same objective update as the
-equality substitutions and subject to `substitution_fill`; net Hessian growth
-is never permitted, since a chain of such eliminations is a dense
+equality substitutions and subject to `substitution.max_fill`. This rule always
+forbids net Hessian growth because a chain of such eliminations is a dense
 factorization. For example, minimizing `½(x² + 2xy + 3y²) + x` over
 free `x` gives `x = -(1 + y)` and the reduced objective `y² - y - ½`. Postsolve
 evaluates the expression and sets the reduced cost to zero; the eliminated
@@ -157,8 +164,10 @@ Source: [bounds.rs](src/rules/bounds.rs).
 a finite bound side if a retained linear row and the other variables' current
 bounds imply a restriction at least as strong. For example, `x + y ≤ 5` and
 `y ≥ 2` make an explicit `x ≤ 4` unnecessary. Implications are recomputed as
-bounds disappear to avoid circular proofs. This final pass lets explicit bounds
-help earlier rules, then removes unnecessary bound constraints before solving.
+bounds disappear to avoid circular proofs. The pass also drops exact duplicates
+of bounds enforced by a single-variable cone head (the first coordinate of an
+SOC or either of the first two coordinates of a rotated SOC). This final pass
+lets explicit bounds help earlier rules before removing them from the solve.
 It is skipped when the main run reports a time limit.
 Source: [bounds.rs](src/rules/bounds.rs).
 
@@ -214,8 +223,8 @@ certificate. A conclusion whose direction fails the exact test is skipped.
 For example, with a free `x` costing `-1` in the single row `x - y ≤ 0`, the
 dual equality `y₀ = -1` proposes making the row tight; its direction is the
 unit step along `x`, which increases the row activity and lowers the objective,
-so the row becomes an equality. The rule is enabled by `Settings::aggressive`
-and off by default: in the Netlib and Maros–Mészáros comparison it removed
+so the row becomes an equality. Dual propagation is off by default.
+In the Netlib and Maros–Mészáros comparison it removed
 1481 variables and 474 rows (MAROS-R7 860 columns, 80BAU3B 377 columns and 300
 rows) but its single pass added about 6% to the corpus presolve time, mostly
 on problems where it proves nothing.
@@ -235,12 +244,13 @@ c₀′ = c₀ + cᵀd + ½ dᵀP d
 
 Bounds on an eliminated variable that are not proved implied become a linear
 row on the remaining variables. Thus a substitution may remove a column while
-retaining a transformed row. All these rules respect `substitution_fill`, reject
-nonfinite arithmetic, and forbid a net increase in Hessian nonzeros unless
-`allow_hessian_growth` is enabled. `substitution_fill = usize::MAX` removes the
-allocation cap; it does not by itself allow net Hessian growth.
-Sources: [substitution.rs](src/rules/substitution.rs),
-[model.rs](src/model/mod.rs), [objective.rs](src/model/objective.rs).
+retaining a transformed row. These rules reject nonfinite arithmetic and limit
+fill according to `substitution.max_fill`. Setting that limit to `usize::MAX`
+removes the cap. For standard substitutions, net Hessian growth requires
+`substitution.allow_hessian_growth`. The optional `quadratic_residuals` rule
+allows growth within its own fill limit of `min(substitution.max_fill, 4)`.
+See the [substitution rules](src/rules/substitution.rs),
+[constraint updates](src/model/substitution.rs), and [objective updates](src/model/objective.rs).
 
 **Singleton columns — `singleton_columns`.** Consider a variable appearing in
 exactly one row of the shared constraint matrix, where that row is linear and
@@ -269,8 +279,8 @@ substitution ratio, then the shorter column. The chosen ratio magnitude must
 lie in `[1e-7, 1e7]`. For a purely linear pair, the other pivot is tried if the
 preferred substitution fails its fill or arithmetic checks.
 
-The default `allow_unit_doubleton_fill` setting permits an exception: when both columns are
-linear and `|a| = |b|`, the gross fill cap does not reject the substitution.
+By default, `substitution.allow_unit_doubleton_fill` exempts a doubleton
+from the gross fill cap when both columns are linear and `|a| = |b|`.
 Each new survivor entry replaces a deleted pivot entry, and deleting the equality
 removes two entries (at least one if its row is retained for bounds). Thus total
 constraint nonzeros strictly decrease, `P` is unchanged, and the substitution
@@ -286,12 +296,14 @@ variables, then shorter columns. Default substitutions remove both the variable
 and equality, leave `P` unchanged, and cap fill by the removed entries.
 
 `settings.equalities` can widen the row and column limits, admit bounded and
-quadratic pivots, remove the no-growth restriction on total constraint and
-Hessian nonzeros, and change the work allowance. Necessary bounds on a bounded
-pivot become a ranged row; bounds proved implied are omitted. `relative_pivot`
-defaults to `1.0` (maximum magnitude); lower values permit amplification and
-should be evaluated for the intended models. `max_pivot_attempts` defaults to
-`1`; raising it tries other eligible pivots after transactional rejection.
+quadratic pivots, and change the work allowance. `equalities.preserve_nonzeros`
+limits the combined nonzeros in the constraint matrix and Hessian.
+`substitution.allow_hessian_growth` controls growth in the Hessian alone.
+Necessary bounds on a bounded pivot become a ranged row. Bounds proved
+implied are omitted. `relative_pivot` defaults to `1.0` (maximum magnitude).
+Lower values permit amplification and should be tested on the intended models.
+`max_pivot_attempts` defaults to `1`. Raising it lets the rule try other
+eligible pivots after a rejected substitution.
 `cost_aware` ranks candidates using estimated constraint and Hessian work.
 It defaults to `false`: measured speed and Hessian-size improvements came with
 mixed dimensional results. Work budgets include quadratic update visits under
@@ -311,8 +323,8 @@ rewrites no retained coefficients, and uses fixed-variable recovery records.
 
 Convex-dominance removals are planned before changing the model. Set
 `settings.convex_dominance.minimum_reduction` to the required fractional
-reduction in the current `A + P` nonzeros. The default is `0.05` (more than 5%);
-`Settings::aggressive` uses `0.0` (any nonempty batch). This setting is independent
+reduction in the current `A + P` nonzeros. The default is `0.05` (more than 5%).
+Set it to `0.0` to accept any nonempty batch. This setting is independent
 of `Settings::progress`. Values are clamped to `[0, 1]`, and NaN uses `0.05`.
 The gate is a structural work-saving heuristic, not a guarantee of fewer solver
 iterations. Expiration during planning discards the plan; an accepted batch
@@ -343,9 +355,16 @@ rounding residual could underflow are rejected. This is a conservative subset
 of numerical rank detection and can miss dependent decimal-valued rows.
 `dependencies.max_row_length` (128), `max_basis_rows` (64), and `work_limit`
 (default four times A nonzeros) bound scratch work and memory. The pass runs
-once and drains consequences through the existing cleanup rules. It is enabled
-by `Settings::aggressive`; enable it explicitly elsewhere only when the extra
-reductions justify its measured cost.
+once and drains consequences through the existing cleanup rules. Enable it
+with `settings.rules.equality_dependencies = true`.
+
+**Redundant inequalities — `redundant_inequalities`.** For example, four times
+`t + s ≤ 0` plus `t − s ≤ 22` implies `5t + 3s ≤ 22`. The pass checks upper
+inequalities on the same two to four variables. It searches the least frequent
+column and skips it if it occurs in more than 24 rows. A row is removed only
+when exact integer arithmetic proves that a positive combination matches all
+coefficients and gives an equal or tighter bound. Dual warm starts transfer
+the multiplier to the two supporting rows. Postsolve assigns it zero.
 
 ### Parallel structure
 
@@ -365,10 +384,10 @@ Source: [folding.rs](src/rules/folding.rs).
 and proportional coefficients, scale their bounds into the same coordinates,
 intersect the intervals, and remove the duplicate row. For example,
 `x + y ≤ 4` and `2x + 2y ≤ 6` reduce to `x + y ≤ 3`. Negative ratios reverse the
-sides. Hashes propose candidates; coefficient comparisons verify proportionality
-using `numerics.parallel`. A contradiction certificate requires exact
-proportionality and a gap beyond the feasibility margin. Creating a new equality
-from inequalities also requires exact proportionality.
+sides. Hashes and `numerics.parallel` screen candidates. Merging requires exact
+proportionality and exactly representable scaled bounds. A contradiction
+certificate also requires a representable ratio and a gap beyond the feasibility
+margin.
 Source: [parallel.rs](src/rules/parallel.rs).
 
 **Parallel columns — `parallel_columns`.** Suppose the shared constraint columns
@@ -412,11 +431,18 @@ with up to 32 followers under `dominated_columns.work_limit`.
 columns of its shortest row of at most 256 entries, which finds pairs with
 nested or overlapping supports at a cost proportional to the visits.
 
-The rule is enabled by `Settings::aggressive`, with the general search, and
-off by default: in the Netlib and Maros–Mészáros comparison the identical-
-support test removed 1638 variables (STANDATA, STANDGUB and QSTANDAT lose 324
+The rule is off by default. In the Netlib and Maros–Mészáros comparison the
+identical-support test removed 1638 variables (STANDATA, STANDGUB and QSTANDAT lose 324
 each, WOODW 242) but added about 2% to the corpus presolve time.
 Source: [dominated_columns.rs](src/rules/dominated_columns.rs).
+
+**Covering columns — `covering_columns`.** For nonnegative LP variables with
+nonnegative cost, remove an upper bound when clipping back to it preserves
+feasibility. Each affected covering constraint must be satisfied by that
+variable alone at its cap. Transfer a variable to a retained, no-more-expensive
+column only after checking all constraints, including budget rows. Keep all
+bounds if no column can be eliminated. Recovery clips the surviving values
+to their original caps.
 
 ### Matrix sparsity
 
@@ -439,7 +465,13 @@ Source: [sparsification.rs](src/rules/sparsification.rs).
 
 ### Cone geometry
 
-All reductions below share the **`cones`** switch. A coordinate is
+**SOC redundancy — `soc_redundancy`.** Recheck
+weighted sums against the remaining upper bounds. For a ball ‖Dx − r‖ ≤ R
+with diagonal D, bound aᵀx by qᵀr + R‖q‖ with q = D⁻ᵀa. If this proves a
+soft constraint redundant, fix its positively priced, nonnegative singleton
+penalty to zero. Keep the caps and cones used in these proofs.
+
+The following reductions share the **`cones`** switch. A coordinate is
 **structurally zero** only when its constraint row is empty and its right-hand
 side is exactly zero, so its slack is identically zero. Near-zero values do not
 qualify. Sources: [cones.rs](src/rules/cones.rs),
@@ -453,8 +485,11 @@ qualify. Sources: [cones.rs](src/rules/cones.rs),
 | Second-order cone: negative constant head | Detect infeasibility when the constant head is below `-numerics.feasibility`. |
 | Second-order cone: zero head | Since `0 ≥ ‖z‖₂` forces every tail coordinate to zero, replace the tail by linear equalities and remove the head. |
 | Second-order cone: zero tail coordinates | Remove structurally zero tail coordinates and shrink the cone. |
+| Second-order cone with constant tail | If every tail row is empty, replace `(h − aᵀx, z) ∈ Q` with `aᵀx ≤ h − ‖z‖₂`. |
 | Second-order cone: dimension 1 or 2 | Convert a lone head to nonnegativity. Convert `(t, z)` with `t ≥ |z|` into the two linear inequalities `t + z ≥ 0` and `t - z ≥ 0`. |
 | Rotated second-order cone | Remove structurally zero tail coordinates. If only the two heads remain, replace the cone by their two nonnegativity constraints. |
+| Squared norm | For `(½, t, z)` or `(t, ½, z)` with a free unit-cost `t` used only here and signed unit tail variables, replace `t` by `‖z‖²` in the objective. This adds only diagonal entries to `P`. |
+| Shared norm | Merge a positive-cost radius, a costless auxiliary radius and constant caps on the same norm. The priced radius must occur only in its cone, and lowering the auxiliary radius must preserve every other constraint. Keep the tightest upper bound. |
 | PSD cone: all diagonals structurally zero | PSD then forces every off-diagonal to zero. Replace off-diagonals by linear equalities and remove the diagonal coordinates. |
 | PSD cone: independent principal blocks | Split along connected components of structurally nonzero off-diagonal expressions. Keep larger components as smaller PSD cones, turn scalar components into nonnegativity constraints, and remove zero coordinates between components. |
 | Exponential and power cones | Apply constant-block membership/separation only; there are no additional structural reductions. |
@@ -468,7 +503,7 @@ zero-head face reduction in this implementation.
 
 ## Scheduling and numerical controls
 
-The [scheduler](src/rules/mod.rs) runs rules in the following order. The
+The [scheduler](src/rules/scheduler.rs) runs rules in the following order. The
 thresholds below describe the default configuration. When enabled, LP folding
 runs first, after extracting singleton bounds, so later pivot choices have not
 yet broken the original symmetry:
@@ -491,6 +526,13 @@ yet broken the original symmetry:
    revisits parallel rows once to catch coincidences exposed by these reductions.
    The row revision cache skips unchanged fruitless scans; successful scans drain
    substitution consequences without repeating the redundant-bound sweep.
+   The optional covering-column pass runs next.
+   With a linear objective, the [epigraph pass](src/rules/cones/epigraphs.rs)
+   merges shared norms and eliminates squared-norm epigraphs.
+   Optional SOC redundancy and redundant inequality checks follow.
+   Two other optional passes run last. `repeated_paths`
+   merges the parallel rows exposed by substitution. `quadratic_residuals`
+   can eliminate residual variables exposed by the cone pass.
    Final passes stop when the run reports a time limit.
 
 The progress threshold and bounded searches mean presolve need not exhaust every
@@ -502,10 +544,10 @@ time budget can still prevent further reductions.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `time_limit` | 60 seconds | Per-call soft budget including model construction and export preparation, excluding `Presolver` initialization; an in-progress transaction can finish before the limit is observed. |
-| `substitution_fill` | `64` | Maximum new constraint and Hessian coefficients per substitution; `usize::MAX` removes the cap. |
-| `allow_unit_doubleton_fill` | `true` | Bypass the gross fill cap for linear unit-slope doubletons that strictly reduce total constraint nonzeros; disable to enforce the cap for every substitution. |
-| `final_parallel_scan` | `true` | Revisit parallel rows after final reductions; also requires `rules.parallel_rows`. |
-| `allow_hessian_growth` | `false` | Permit a net increase in Hessian nonzeros; the fill cap still applies. |
+| `final_parallel_scan` | `true` | Revisit parallel rows after final reductions if `rules.parallel_rows` is enabled. |
+| `substitution.max_fill` | `64` | Maximum new constraint and Hessian coefficients per substitution. Use `usize::MAX` to remove the cap. |
+| `substitution.allow_unit_doubleton_fill` | `true` | Exempt linear unit-slope doubletons that strictly reduce total constraint nonzeros from the fill cap. |
+| `substitution.allow_hessian_growth` | `false` | Allow standard equality and singleton substitutions to increase Hessian nonzeros within the fill cap. |
 | `equalities.relative_pivot` | `1.0` | Minimum coefficient magnitude divided by the row maximum; invalid values use 1.0. |
 | `equalities.max_pivot_attempts` | `1` | Maximum alternative transactions per row and pass; 0 disables them. |
 | `equalities.cost_aware` | `false` | Prefer estimated A and P work after free-variable status, instead of column length. |
@@ -515,13 +557,15 @@ time budget can still prevent further reductions.
 | `equalities.require_linear_variable` | `true` | Require a pivot absent from the Hessian. |
 | `equalities.preserve_nonzeros` | `true` | Cap new coefficients by removed constraint entries, preventing net growth in total constraint and Hessian nonzeros. |
 | `equalities.work_limit` | `Default` | Estimated entry visits per pass; default is twice the current constraint nonzeros. |
-| `propagation.minimum_relative_gain` | `0.01` | Relative threshold for finite non-fixing bound changes; aggressive uses `0.005`. |
+| `propagation.minimum_relative_gain` | `0.01` | Relative threshold for finite non-fixing bound changes. |
 | `propagation.minimum_gain_factor` | `1e4` | Absolute threshold multiplier applied to `numerics.feasibility`. |
 | `propagation.additional_rounds` | `3` | Extra propagation rounds after the initial pass; `usize::MAX` removes the cap. |
 | `propagation.work_limit` | `Default` | Work allowance across extra rounds; default is `max(constraint nonzeros / 4, 256)`. |
 | `dual_propagation.work_limit` | `Default` | Column visits in the dual propagation pass; default is four times the constraint nonzeros. |
-| `dominated_columns.general_search` | `false` | Also search from each column's shortest row; the aggressive preset enables it. |
+| `dominated_columns.general_search` | `false` | Also search from each column's shortest row. |
 | `dominated_columns.work_limit` | `Default` | Candidate visits and merge steps per dominated-column scan; default is twice the constraint nonzeros. |
+| `bound_shift.max_ratio` | `1e4` | Maximum coefficient ratio in either direction. Values below one or nonfinite values disable bound shifting. |
+| `convex_dominance.minimum_reduction` | `0.05` | Minimum fractional nonzero decrease required to apply a convex-dominance batch. |
 | `progress` | `Nonzeros { minimum_reduction: 0.05 }` | Fractional nonzero decrease required to continue, or `AnyChange` to continue after any edit. |
 | `sparsification.allow_auxiliary_variables` | `true` | Allow inequality references that introduce activity variables; `false` uses equality references only. |
 | `sparsification.work_limit` | `Default` | Work allowance per pass; default is `max(8 * (constraint nonzeros + bound entries), 1024)`. |
@@ -529,6 +573,11 @@ time budget can still prevent further reductions.
 | `numerics.feasibility` | `1e-9` | Relative feasibility margin for separation checks; it does not round bounds or cone coordinates to zero. |
 | `numerics.parallel` | `1e-12` | Relative coefficient tolerance for parallel candidates; operations requiring exact relations still enforce them. |
 | `numerics.huge_bound` | `1e7` | Propagation skips candidate bounds with absolute value at least this large. |
+
+`Presolver::new` normalizes the settings once. `Presolver::settings()` returns
+the effective values. Negative or nonfinite tolerances and gain thresholds
+use their defaults. For `numerics.huge_bound`, positive infinity removes the cutoff.
+Reduction fractions are clamped to `[0, 1]`, with NaN falling back to `0.05`.
 
 For propagation to improve an already finite bound, the gain must exceed
 `max(minimum_gain_factor * feasibility, minimum_relative_gain * abs(old_bound))`,
@@ -572,9 +621,8 @@ let settings = Settings {
 Defaults enable LP folding, implied-free equality substitution, the certified
 unit-slope doubleton fill exception, and a final parallel-row scan. Implied-free
 substitution uses an equality to prove a pivot's bounds redundant before
-eliminating it, avoiding unnecessary retained bound rows. Defaults retain
-finite search budgets, numerical tolerances, progress policy, and the
-prohibition on Hessian growth. Every field remains configurable. Eligibility
+eliminating it, avoiding unnecessary retained bound rows. Search budgets,
+numerical tolerances, and the progress policy are configurable. Eligibility
 comes from matrix structure and transformation invariants, not model names.
 
 Folding avoids work once a refinement half-round proves the partition stable
@@ -582,38 +630,6 @@ and skips reconstruction of unchanged singleton classes. The final row scan
 runs after reductions that can expose duplicates. These schedules avoid redundant
 work; they do not promise a speedup on every problem. Solver-specific integrations
 may retain their existing eligibility checks when using these defaults.
-
-### Aggressive dimensional reduction
-
-Use the measured aggressive preset when fewer variables and constraints matter
-more than matrix sparsity:
-
-```rust
-use presolve::Settings;
-use std::time::Duration;
-
-let settings = Settings::aggressive(Duration::from_secs(2));
-```
-
-This enables unrestricted substitution fill and Hessian growth, admits bounded
-and quadratic equality pivots, continues after any model edit, and removes the
-extra propagation round and work caps. It enables bounded exact equality
-dependency checks, dual propagation, the general dominated-column search, and
-lowers the relative propagation gain threshold to 0.005.
-It uses equality-only sparsification and keeps the default numerical tolerances
-and one-thread execution.
-
-Candidate equality rows and pivot columns are limited to 16 entries. These are
-search limits, not fill limits: a selected substitution can introduce any number
-of coefficients. In the Netlib and Maros–Mészáros comparison, this restriction
-produced more dimensional reduction within the budget than admitting every
-candidate. Set `equalities.max_row_length` and `equalities.max_column_length` to
-`usize::MAX` to remove these limits too. All preset fields remain editable.
-
-The preset is a starting point, not a guarantee of the smallest model on every
-problem. The [benchmark crate](benchmark/README.md) compares dimensions and
-reductions under the default and aggressive presets on any directory of MPS
-files, including your own models.
 
 Equality substitution also rejects near-cancellation when a nonzero updated
 coefficient is smaller than `1e-10` times the larger contributing term. This
@@ -700,12 +716,14 @@ restores eliminated variables, linear and bound multipliers, conic duals, and
 conic slacks. `Postsolve` exposes solution recovery, primal-ray recovery,
 infeasibility-certificate recovery, and warm-start reduction. Native dual signs
 satisfy `P x + c - Aᵀ y - z + Gᵀ w = 0`: linear and bound multipliers are positive
-on lower sides and negative on upper sides. Recovery does not clip values or
-adjust them for interiority. Forward warm starts can need solver refinement
-after redundant constraints are removed; they are not guaranteed to remain
-optimal or stationary.
+on lower sides and negative on upper sides. The optional `covering_columns`
+rule clips surviving variables to restore the upper bounds it removed.
+Recovery does not enforce strict interiority. After removing redundant
+constraints, a reduced warm start may no longer be optimal or stationary
+and may need refinement by the solver.
 
-For repeated recovery, create a `Postsolve::workspace()` once and call
+Recovery, warm-start reduction, and dual mapping panic on mismatched buffer
+lengths. For repeated recovery, create a `Postsolve::workspace()` once and call
 `recover_borrowed(point, &mut workspace)`. The returned `RecoveredSolution`
 borrows primal and bound-multiplier slices and exposes iterators over linear
 duals, conic duals, and conic slacks in their original block order. These use

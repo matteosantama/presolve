@@ -302,13 +302,180 @@ fn collided_rows(classes: usize, width: usize, factor: f64) -> Problem {
 }
 
 #[test]
+fn nearly_parallel_rows_cannot_be_discarded() {
+    // The second inequality bounds the objective below by zero at the origin.
+    let m = 1e12;
+    let mut p = Problem {
+        p: None,
+        c: vec![-m, -m - 1.],
+        c0: 0.,
+        a: CscMatrix::from_parts(2, 2, vec![0, 2, 4], vec![0, 1, 0, 1], vec![m, m, m, m + 1.]),
+        rows: vec![
+            Constraint::Linear(Bounds {
+                upper: 0.,
+                ..Bounds::FREE
+            });
+            2
+        ],
+        variable_bounds: vec![],
+        cones: vec![],
+    };
+    assert!(matches!(
+        Presolver::default().presolve(p.clone()).outcome,
+        Outcome::Unchanged(_)
+    ));
+
+    // The rounded product matches the coefficient, but the exact product does not.
+    p.a.values_mut().copy_from_slice(&[0.1, 1., 0.1 * 3., 3.]);
+    let rules = Rules {
+        parallel_rows: true,
+        ..Rules::none()
+    };
+    assert!(matches!(run(&p, rules, 1).outcome, Outcome::Unchanged(_)));
+
+    // A 1/3 ratio is fine when the scaled side is representable.
+    p.a.values_mut().copy_from_slice(&[1., 3., 2., 6.]);
+    let upper = |upper| {
+        Constraint::Linear(Bounds {
+            upper,
+            ..Bounds::FREE
+        })
+    };
+    p.rows[1] = upper(-3.);
+    let Outcome::Reduced(r) = run(&p, rules, 1).outcome else {
+        panic!()
+    };
+    assert_eq!(r.problem.rows, [upper(-1.)]);
+    p.rows[1] = upper(-1.);
+    assert!(matches!(run(&p, rules, 1).outcome, Outcome::Unchanged(_)));
+}
+
+#[test]
+fn bounded_columns_only_compare_matching_scaled_costs() {
+    let n = 512;
+    let mut p = Problem {
+        p: None,
+        c: (1..=n).map(|k| k as f64).collect(),
+        c0: 0.,
+        a: CscMatrix::from_parts(1, n, (0..=n).collect(), vec![0; n], vec![1.; n]),
+        rows: vec![Constraint::Linear(Bounds::fixed(1.))],
+        variable_bounds: vec![
+            Bounds {
+                lower: 0.,
+                upper: 1.
+            };
+            n
+        ],
+        cones: vec![],
+    };
+    let rules = Rules {
+        parallel_columns: true,
+        ..Rules::none()
+    };
+    let distinct = run(&p, rules, 1);
+    assert!(matches!(distinct.outcome, Outcome::Unchanged(_)));
+    assert_eq!(distinct.stats.parallel_comparisons, 0);
+
+    // A negative rescaling still identifies the first and last columns.
+    p.a.values_mut()[n - 1] = -2.;
+    p.c[n - 1] = -2.;
+    let paired = run(&p, rules, 1);
+    let Outcome::Reduced(r) = paired.outcome else {
+        panic!()
+    };
+    assert_eq!(r.problem.variable_count(), n - 1);
+    assert_eq!(r.problem.variable_bounds[0].lower, -2.);
+    assert_eq!(paired.stats.parallel_comparisons, 1);
+}
+
+#[test]
+fn fingerprint_collisions_limit_work_only_for_fully_bounded_groups() {
+    let n = 512;
+    // All columns have the same rounded fingerprint and cost. None match.
+    let mut p = Problem {
+        p: None,
+        c: vec![1.; n],
+        c0: 0.,
+        a: CscMatrix::from_parts(
+            2,
+            n,
+            (0..=n).map(|j| 2 * j).collect(),
+            [0, 1].repeat(n),
+            (0..n).flat_map(|j| [1., 1. + j as f64 * 2e-10]).collect(),
+        ),
+        rows: vec![Constraint::Linear(Bounds::fixed(0.)); 2],
+        variable_bounds: vec![
+            Bounds {
+                lower: 0.,
+                upper: 1.
+            };
+            n
+        ],
+        cones: vec![],
+    };
+    let rules = Rules {
+        parallel_columns: true,
+        ..Rules::none()
+    };
+    let result = run(&p, rules, 1);
+    assert!(matches!(result.outcome, Outcome::Unchanged(_)));
+    assert!(result.stats.parallel_comparisons <= 32 * n);
+
+    // Only the last two columns match. Their unequal costs give a ray.
+    p.a.values_mut()[2 * n - 1] = p.a.values()[2 * n - 3];
+    p.c[n - 1] = 2.;
+    p.variable_bounds[n - 2].upper = f64::INFINITY;
+    p.variable_bounds[n - 1].lower = f64::NEG_INFINITY;
+    let Outcome::Unbounded(c) = run(&p, rules, 1).outcome else {
+        panic!()
+    };
+    assert_eq!(c.ray[n - 2], -c.ray[n - 1]);
+    assert!(c.ray[n - 2] > 0.);
+}
+
+#[test]
+fn aggregate_columns_in_the_exact_direction() {
+    // The first column is 3 times the second, as in neos-787933.
+    let p = Problem {
+        p: None,
+        c: vec![3., 1.],
+        c0: 0.,
+        a: CscMatrix::from_parts(1, 2, vec![0, 1, 2], vec![0, 0], vec![3., 1.]),
+        rows: vec![Constraint::Linear(Bounds {
+            lower: 3.,
+            ..Bounds::FREE
+        })],
+        variable_bounds: vec![
+            Bounds {
+                lower: 0.,
+                upper: 2.
+            };
+            2
+        ],
+        cones: vec![],
+    };
+    let rules = Rules {
+        parallel_columns: true,
+        ..Rules::none()
+    };
+    let Outcome::Reduced(r) = run(&p, rules, 1).outcome else {
+        panic!()
+    };
+    assert_eq!(r.problem.c, [1.]);
+    assert_eq!(r.problem.a.values(), &[1.]);
+    assert_eq!(r.problem.variable_bounds[0].upper, 8.);
+}
+
+#[test]
 fn hash_collisions_preserve_hidden_classes_with_bounded_comparisons() {
     let rules = Rules {
         parallel_rows: true,
         ..Rules::none()
     };
     for (classes, width) in [(1, 2), (1024, 16)] {
-        for factor in [2., -2., 1e-250, -1e250] {
+        // Binary rescaling keeps each pair exactly proportional, even at
+        // the extremes. Decimal scaling can round the last entry alone.
+        for factor in [2., -2., 2_f64.powi(-830), -2_f64.powi(830)] {
             let input = collided_rows(classes, width, factor);
             let mut reference = None;
             for threads in [1, 4] {

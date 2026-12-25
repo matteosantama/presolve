@@ -3,14 +3,17 @@ use presolve::{
     matrix::CscMatrix,
     postsolve::Solution,
     problem::{Bounds, Constraint, Problem},
-    settings::{EqualitySettings, Progress, Rules, WorkLimit},
+    settings::{EqualitySettings, Progress, Rules, SubstitutionSettings, WorkLimit},
 };
 use std::time::Duration;
 
 fn settings() -> Settings {
     Settings {
-        substitution_fill: usize::MAX,
-        allow_hessian_growth: true,
+        substitution: SubstitutionSettings {
+            max_fill: usize::MAX,
+            allow_hessian_growth: true,
+            ..SubstitutionSettings::default()
+        },
         equalities: EqualitySettings {
             max_row_length: usize::MAX,
             min_column_length: 1,
@@ -104,6 +107,47 @@ fn check_kkt(p: &Problem, s: &Solution) -> f64 {
 }
 
 #[test]
+fn singleton_bounds_are_confirmed_when_the_cached_sum_rounds() {
+    let solver = Presolver::new(Settings {
+        rules: Rules {
+            singleton_columns: true,
+            ..Rules::none()
+        },
+        ..Settings::default()
+    })
+    .unwrap();
+    // The cached maximum of x + y + z rounds 2M + 2 to 2M. Dropping x
+    // from that sum would imply x ≥ 0, but y = M and z = 2 give x = −2.
+    let m = 2_f64.powi(53);
+    for sign in [1., -1.] {
+        let mut p = equation(3, true);
+        p.p = None;
+        p.a.values_mut().fill(sign);
+        p.variable_bounds = vec![
+            Bounds {
+                lower: 0.,
+                upper: m,
+            },
+            Bounds {
+                lower: 0.,
+                upper: m,
+            },
+            Bounds {
+                lower: -2.,
+                upper: 2.,
+            },
+        ];
+        p.rows[0] = Constraint::Linear(Bounds::fixed(sign * m));
+        assert!(matches!(
+            solver.presolve(p.clone()).outcome,
+            Outcome::Unchanged(_)
+        ));
+        p.rows[0] = Constraint::Linear(Bounds::fixed(sign * (m + 2.)));
+        assert!(matches!(solver.presolve(p).outcome, Outcome::Reduced(_)));
+    }
+}
+
+#[test]
 fn wide_quadratic_substitution_preserves_objective_kkt_and_retained_bounds() {
     for (bounded, sign) in [(false, 1.), (true, 1.), (false, -1.), (true, -1.)] {
         let mut p = equation(12, bounded);
@@ -146,10 +190,10 @@ fn structural_and_fill_policies_independently_block_the_same_substitution() {
     let p = equation(12, true);
     let mut cases = Vec::new();
     let mut s = settings();
-    s.allow_hessian_growth = false;
+    s.substitution.allow_hessian_growth = false;
     cases.push(s);
     let mut s = settings();
-    s.substitution_fill = 64;
+    s.substitution.max_fill = 64;
     cases.push(s);
     let mut s = settings();
     s.equalities.max_row_length = 8;
@@ -369,7 +413,7 @@ fn alternative_pivots_recover_after_a_fill_rejection() {
         }),
     ];
     let mut options = settings();
-    options.substitution_fill = 1;
+    options.substitution.max_fill = 1;
     options.equalities.max_pivot_attempts = 1;
     let first = Presolver::new(options.clone())
         .unwrap()
@@ -401,7 +445,7 @@ fn candidate_scoring_counts_quadratic_work_and_pivot_screening_is_configurable()
     let mut input = equation(3, false);
     input.p = Some(CscMatrix::from_triplets(3, 3, vec![0], vec![0], vec![1.]).unwrap());
     let mut options = settings();
-    options.allow_hessian_growth = false;
+    options.substitution.allow_hessian_growth = false;
     options.equalities.max_pivot_attempts = 1;
     options.equalities.cost_aware = false;
     assert_eq!(

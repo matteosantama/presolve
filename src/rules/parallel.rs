@@ -5,11 +5,13 @@
 
 use crate::result::RuleId;
 use crate::{
+    arithmetic::{equal_products, exact_product},
     executor::Executor,
     model::tape::{Certificate, Record, Side},
     model::{Model, RowDomain},
     problem::Bounds,
 };
+use std::time::Instant;
 use wide::{f64x4, u32x4};
 
 // Avoid scheduling small scans. Work estimates count constraint entries and,
@@ -17,6 +19,10 @@ use wide::{f64x4, u32x4};
 // guarantees of a speedup on every matrix or machine.
 const MIN_PARALLEL_ITEMS: usize = 1024;
 const MIN_PARALLEL_NONZEROS: usize = 32 * 1024;
+
+// Allow linear work even when many bounded columns collide in the coarse
+// fingerprint. A group of truly parallel duplicates needs only n − 1 visits.
+const PAIR_VISITS_PER_COLUMN: usize = 32;
 
 /// djb2 support hash and rounded, sign-normalized coefficient hash.
 /// Division by the maximum avoids overflow from forming its reciprocal first.
@@ -76,8 +82,8 @@ fn packed((support, coefficients): (u32, u32)) -> u64 {
     (u64::from(support) << 32) | u64::from(coefficients)
 }
 
-/// Returns A_base / A_other, plus whether equality is exact in floating-point
-/// arithmetic. The latter is required before two inequalities become equality.
+/// Prove proportionality and report whether the ratio itself is representable.
+/// A rounded ratio such as 1/3 can still relate two rows exactly.
 #[inline]
 fn proportional<const AXIS: usize>(
     base: crate::matrix::linked::View<'_, AXIS>,
@@ -87,11 +93,13 @@ fn proportional<const AXIS: usize>(
     if base.is_empty() || base.len() != other.len() {
         return None;
     }
-    let ratio = base.iter().next().unwrap().1 / other.iter().next().unwrap().1;
+    let a0 = base.iter().next()?.1;
+    let b0 = other.iter().next()?.1;
+    let ratio = a0 / b0;
     if !ratio.is_finite() || ratio == 0.0 {
         return None;
     }
-    let mut exact = true;
+    let exact = exact_product(ratio, b0) == Some(a0);
     for ((j, a), (k, b)) in base.iter().zip(other) {
         let scaled = ratio * b;
         if j != k
@@ -100,7 +108,15 @@ fn proportional<const AXIS: usize>(
         {
             return None;
         }
-        exact &= a == scaled;
+        // A rounded multiplication can hide a nonzero determinant.
+        let matches = if exact {
+            exact_product(ratio, b) == Some(a)
+        } else {
+            equal_products(a, b0, b, a0)
+        };
+        if !matches {
+            return None;
+        }
     }
     Some((ratio, exact))
 }
@@ -267,7 +283,23 @@ impl Model {
         };
         let lower = ratio * cl;
         let upper = ratio * cu;
-        if (cl.is_finite() && !lower.is_finite()) || (cu.is_finite() && !upper.is_finite()) {
+        // A rounded side can tighten an equality or create a false conflict.
+        let scale_exact = |side: f64, scaled: f64| {
+            if side.is_infinite() {
+                return true;
+            }
+            if !scaled.is_finite() {
+                return false;
+            }
+            if exact {
+                exact_product(ratio, side) == Some(scaled)
+            } else {
+                let a = self.a.row(base).iter().next().unwrap().1;
+                let b = self.a.row(other).iter().next().unwrap().1;
+                equal_products(scaled, b, side, a)
+            }
+        };
+        if !scale_exact(cl, lower) || !scale_exact(cu, upper) {
             return Ok(false);
         }
         let intersection = Bounds {
@@ -286,9 +318,6 @@ impl Model {
             let sign = if b.lower > upper { 1.0 } else { -1.0 };
             return Err(self.primal_certificate([(base, sign), (other, -ratio * sign)], []));
         }
-        if intersection.equality() && !b.equality() && !exact {
-            return Ok(false);
-        }
         if intersection.lower > b.lower {
             self.tighten_row(base, other, ratio, Side::Lower, intersection.lower);
         }
@@ -304,10 +333,14 @@ impl Model {
         Ok(true)
     }
 
-    pub fn parallel_columns(&mut self, executor: &Executor) -> Result<usize, Certificate> {
+    pub fn parallel_columns(
+        &mut self,
+        executor: &Executor,
+        deadline: Instant,
+    ) -> Result<usize, Certificate> {
         self.enter(RuleId::ParallelColumns);
         let input = self.revision;
-        if self.parallel_columns_seen == input {
+        if self.parallel_columns_seen == input || Instant::now() >= deadline {
             return Ok(0);
         }
         // Sort by the constraint key alone, then hash the Hessian column only
@@ -345,14 +378,51 @@ impl Model {
             }
             start = end;
         }
+        // Reuse the first sort's storage. Keep entries in support order for
+        // the separate dominated-column pass.
+        let mut candidates = by_constraint;
         let mut comparisons = 0;
+        let mut visits = 0usize;
         for (start, end) in runs(&entries) {
             let group = &entries[start..end];
-            for (at, &(_, j)) in group.iter().enumerate() {
+            // Only aggregation is possible with finite bounds on both sides.
+            // Proportional columns must then have equal cⱼ / Aᵢⱼ, using
+            // their first nonzero row i. The sparse checks remain decisive.
+            let bounded = group.iter().all(|&(_, j)| {
+                self.bounds[j].lower.is_finite() && self.bounds[j].upper.is_finite()
+            });
+            candidates.clear();
+            for &(_, j) in group {
+                let cost = if bounded {
+                    self.objective.c[j] / self.a.column(j).iter().next().unwrap().1
+                } else {
+                    0.0
+                };
+                let key = if cost == 0.0 { 0 } else { cost.to_bits() };
+                candidates.push((key, j));
+            }
+            if bounded {
+                candidates.sort_unstable();
+            }
+            // Leave open directions searchable even if the improving pair
+            // comes last. The deadline applies to both kinds of group.
+            let allowance = group.len().saturating_mul(PAIR_VISITS_PER_COLUMN);
+            let first_visit = visits;
+            'group: for (at, &(cost, j)) in candidates.iter().enumerate() {
                 if !self.alive[j] {
                     continue;
                 }
-                for &(_, k) in &group[at + 1..] {
+                for &(other, k) in &candidates[at + 1..] {
+                    if cost != other {
+                        break;
+                    }
+                    if bounded && visits - first_visit >= allowance {
+                        break 'group;
+                    }
+                    if visits.is_multiple_of(256) && Instant::now() >= deadline {
+                        return Ok(comparisons);
+                    }
+                    visits += 1;
                     if !self.alive[k] {
                         continue;
                     }
@@ -364,10 +434,18 @@ impl Model {
                     ) else {
                         continue;
                     };
-                    // An approximate null direction can have quadratic cost
-                    // at large x. Require exact A and P relations for aggregation
-                    // and objective-dominance certificates in the QP port.
-                    if !exact || !self.objective.parallel_curvature(j, k, ratio, 0.0) {
+                    // If the ratio rounds (e.g. 1/3), try aggregating in the
+                    // opposite direction. A successful merge removes j.
+                    if !exact {
+                        if let Some((reverse, true)) =
+                            proportional(self.a.column(j), self.a.column(k), 0.0)
+                            && self.aggregate(k, j, reverse, 0.0)
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    if !self.objective.parallel_curvature(j, k, ratio, 0.0) {
                         continue;
                     }
                     if self.aggregate(j, k, ratio, 0.0) {

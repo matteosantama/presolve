@@ -522,12 +522,7 @@ impl Model {
         if gain <= 0.0 {
             return Some(false);
         }
-        if old.is_finite()
-            && gain
-                <= (self.settings.propagation.minimum_gain_factor
-                    * self.settings.numerics.feasibility)
-                    .max(self.settings.propagation.minimum_relative_gain * old.abs())
-        {
+        if old.is_finite() && gain <= self.settings.minimum_gain(old) {
             return Some(false);
         }
         match side {

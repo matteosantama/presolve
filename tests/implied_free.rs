@@ -161,7 +161,7 @@ fn both_finite_bounds_can_be_implied() {
 #[test]
 fn fill_and_work_limits_are_respected() {
     let mut fill = settings();
-    fill.substitution_fill = 0;
+    fill.substitution.max_fill = 0;
     let mut work = settings();
     work.equalities.work_limit = WorkLimit::Entries(0);
     for s in [fill, work] {
@@ -192,7 +192,7 @@ fn quadratic_pivot_obeys_hessian_growth_and_recovers_solution() {
             .outcome,
         Outcome::Unchanged(_)
     ));
-    s.allow_hessian_growth = true;
+    s.substitution.allow_hessian_growth = true;
     s.equalities.preserve_nonzeros = false;
     let Outcome::Reduced(r) = Presolver::new(s).unwrap().presolve(p).outcome else {
         panic!("expected quadratic reduction")

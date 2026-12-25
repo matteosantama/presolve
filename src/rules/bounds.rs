@@ -9,7 +9,7 @@ use crate::{
         activity::Activity,
         tape::{Certificate, Equation, Side},
     },
-    problem::Bounds,
+    problem::{Bounds, Cone},
 };
 use std::sync::Arc;
 
@@ -155,6 +155,38 @@ impl Model {
         for j in lower_candidates {
             self.remove_redundant_bound(j, Side::Lower);
         }
+        for block in 0..self.cones.len() {
+            let heads = match self.cones[block] {
+                Cone::SecondOrder(_) => 1,
+                Cone::RotatedSecondOrder(_) => 2,
+                _ => continue,
+            };
+            for k in 0..heads.min(self.cone_rows[block].len()) {
+                self.remove_cone_head_bound(self.cone_rows[block][k]);
+            }
+        }
+    }
+
+    /// A singleton head enforces rhs − a xⱼ ≥ 0. Drop an identical bound
+    /// only when the product is exact, since rhs / a can round inward.
+    fn remove_cone_head_bound(&mut self, i: usize) {
+        let RowDomain::Cone { rhs, .. } = self.rows[i] else {
+            return;
+        };
+        let row = self.a.row(i);
+        if row.len() != 1 {
+            return;
+        }
+        let (j, a) = row.iter().next().unwrap();
+        let side = if a > 0.0 { Side::Upper } else { Side::Lower };
+        let bounds = self.bounds[j];
+        let value = side.value(bounds);
+        if !bounds.equality()
+            && value.is_finite()
+            && crate::arithmetic::exact_product(a, value) == Some(rhs)
+        {
+            self.relax_bound(j, side);
+        }
     }
 
     fn remove_redundant_bound(&mut self, j: usize, side: Side) {
@@ -236,28 +268,20 @@ impl Model {
             }
             return Ok(false);
         }
-        // Most calls end here. With `lower <= upper` established, a value
-        // that is not tighter has a nonpositive gain, so the threshold test
-        // below would reject it anyway.
-        if (side == Side::Lower && value <= old.lower)
-            || (side == Side::Upper && value >= old.upper)
-        {
+        let previous = side.value(old);
+        let gain = match side {
+            Side::Lower => value - previous,
+            Side::Upper => previous - value,
+        };
+        if gain <= 0.0 {
             return Ok(false);
         }
-        if propagation && side.value(old).is_finite() && value != opposite {
-            // Skip insignificant finite changes using a relative threshold
-            // and a floor scaled by the configured feasibility tolerance.
-            let gain = match side {
-                Side::Lower => value - old.lower,
-                Side::Upper => old.upper - value,
-            };
-            if gain
-                <= (self.settings.propagation.minimum_gain_factor
-                    * self.settings.numerics.feasibility)
-                    .max(self.settings.propagation.minimum_relative_gain * side.value(old).abs())
-            {
-                return Ok(false);
-            }
+        if propagation
+            && previous.is_finite()
+            && value != opposite
+            && gain <= self.settings.minimum_gain(previous)
+        {
+            return Ok(false);
         }
         let equation = proof(self);
         Ok(self.tighten_bound(j, side, value, equation))

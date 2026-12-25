@@ -103,7 +103,7 @@ impl Model {
 
     /// Whether `c_j <= c_k` and every row allows shifting weight from `k` to `j`.
     /// Returns the merge steps performed, since most pairs fail early.
-    fn dominates(&self, j: usize, k: usize) -> (bool, usize) {
+    pub(super) fn dominates(&self, j: usize, k: usize) -> (bool, usize) {
         if self.objective.c[j] > self.objective.c[k] {
             return (false, 0);
         }

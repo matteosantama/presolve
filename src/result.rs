@@ -42,8 +42,9 @@ pub struct Stats {
     /// None when presolve stops on a certificate before producing a problem.
     pub after: Option<Size>,
     pub parallel_comparisons: usize,
-    /// Whether Hessian coefficients or variable coordinates changed. A caller
-    /// retaining its original matrix can reuse it when this is false.
+    /// Whether the reduced problem needs a different Hessian. An explicit
+    /// matrix must also match the surviving columns. An absent Hessian can
+    /// be reused as long as the reduced objective remains linear.
     pub quadratic_changed: bool,
     pub reductions: Reductions,
     pub phases: Phases,
@@ -87,6 +88,8 @@ pub enum RuleId {
     FixedVariables,
     EmptyColumns,
     QuadraticElimination,
+    RepeatedPaths,
+    QuadraticResiduals,
     EmptyRows,
     DualFixing,
     DualPropagation,
@@ -100,6 +103,7 @@ pub enum RuleId {
     NetworkEqualities,
     ConvexDominance,
     EqualityDependencies,
+    RedundantInequalities,
     BoundPropagation,
     RedundantBounds,
     ParallelRows,
@@ -107,12 +111,16 @@ pub enum RuleId {
     DominatedColumns,
     Sparsification,
     Cones,
+    SocRedundancy,
+    CoveringColumns,
 }
 impl RuleId {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 28] = [
         Self::FixedVariables,
         Self::EmptyColumns,
         Self::QuadraticElimination,
+        Self::RepeatedPaths,
+        Self::QuadraticResiduals,
         Self::EmptyRows,
         Self::DualFixing,
         Self::DualPropagation,
@@ -126,6 +134,7 @@ impl RuleId {
         Self::NetworkEqualities,
         Self::ConvexDominance,
         Self::EqualityDependencies,
+        Self::RedundantInequalities,
         Self::BoundPropagation,
         Self::RedundantBounds,
         Self::ParallelRows,
@@ -133,6 +142,8 @@ impl RuleId {
         Self::DominatedColumns,
         Self::Sparsification,
         Self::Cones,
+        Self::SocRedundancy,
+        Self::CoveringColumns,
     ];
     /// The `settings::Rules` field name.
     pub fn name(self) -> &'static str {
@@ -140,6 +151,8 @@ impl RuleId {
             Self::FixedVariables => "fixed_variables",
             Self::EmptyColumns => "empty_columns",
             Self::QuadraticElimination => "quadratic_elimination",
+            Self::RepeatedPaths => "repeated_paths",
+            Self::QuadraticResiduals => "quadratic_residuals",
             Self::EmptyRows => "empty_rows",
             Self::DualFixing => "dual_fixing",
             Self::DualPropagation => "dual_propagation",
@@ -153,6 +166,7 @@ impl RuleId {
             Self::NetworkEqualities => "network_equalities",
             Self::ConvexDominance => "convex_dominance",
             Self::EqualityDependencies => "equality_dependencies",
+            Self::RedundantInequalities => "redundant_inequalities",
             Self::BoundPropagation => "bound_propagation",
             Self::RedundantBounds => "redundant_bounds",
             Self::ParallelRows => "parallel_rows",
@@ -160,6 +174,8 @@ impl RuleId {
             Self::DominatedColumns => "dominated_columns",
             Self::Sparsification => "sparsification",
             Self::Cones => "cones",
+            Self::SocRedundancy => "soc_redundancy",
+            Self::CoveringColumns => "covering_columns",
         }
     }
 }
@@ -174,6 +190,8 @@ pub enum ReductionKind {
     /// One chain of doubleton substitutions applied as a batch.
     DoubletonChain,
     SocAggregated,
+    QuadraticEpigraph,
+    SharedNorm,
     ConeSlack,
     SocToLinear,
     SocFace,
@@ -193,11 +211,13 @@ pub enum ReductionKind {
     Eliminated,
 }
 impl ReductionKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::LpFold,
         Self::BoundShift,
         Self::DoubletonChain,
         Self::SocAggregated,
+        Self::QuadraticEpigraph,
+        Self::SharedNorm,
         Self::ConeSlack,
         Self::SocToLinear,
         Self::SocFace,
@@ -221,6 +241,8 @@ impl ReductionKind {
             Self::BoundShift => "bound_shift",
             Self::DoubletonChain => "doubleton_chain",
             Self::SocAggregated => "soc_aggregated",
+            Self::QuadraticEpigraph => "quadratic_epigraph",
+            Self::SharedNorm => "shared_norm",
             Self::ConeSlack => "cone_slack",
             Self::SocToLinear => "soc_to_linear",
             Self::SocFace => "soc_face",

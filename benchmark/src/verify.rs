@@ -36,10 +36,9 @@ use crate::checks::{Measures, Model};
 use crate::corpus::Instance;
 use crate::mps;
 use crate::reference::{self, Answer, Reference};
-use crate::run::{Profile, panic_message};
-use presolve::matrix::{CscMatrix, CscMatrixRef};
+use crate::run::{panic_message, presolver};
 use presolve::postsolve::Solution;
-use presolve::problem::{Constraint, Problem};
+use presolve::problem::Problem;
 use presolve::{Outcome, Presolver};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -65,7 +64,7 @@ fn signed(check: &str) -> bool {
     matches!(check, "certificate_value" | "ray_objective")
 }
 
-/// Measures that calibrate the tolerance but never fail an answer.
+/// Finite values of these measures only calibrate the tolerance.
 fn informational(check: &str) -> bool {
     check == "duality_gap"
 }
@@ -162,7 +161,7 @@ impl Record {
         self.tolerance = self.tolerance.max(tolerance);
         for (check, value) in measures {
             let tolerance = if signed(check) { -BASE } else { tolerance };
-            if !informational(check) && (value.is_nan() || value > tolerance) {
+            if !value.is_finite() || (!informational(check) && value > tolerance) {
                 self.failures.push(Failure {
                     check,
                     value: Some(value),
@@ -258,27 +257,23 @@ fn summary(reference: &Reference, model: &Model) -> Solve {
 /// checks within `FACTOR * BASE`, since Clarabel can stop on a direction
 /// that only looks like one in its scaled space.
 fn own_checks(model: &Model, answer: &Answer) -> (Measures, bool) {
-    let certificate = |m: Measures| {
-        let trusted = m.iter().all(|(check, &v)| {
-            if signed(check) {
-                v <= -BASE
-            } else {
-                v <= FACTOR * BASE
-            }
-        });
-        (m, trusted)
+    let measures = match answer {
+        Answer::Optimal(s) => model.optimality(s),
+        Answer::Infeasible(c) => model.farkas(c),
+        Answer::Unbounded(d) => model.ray(d),
+        Answer::Unknown => return (Measures::new(), false),
     };
-    match answer {
-        Answer::Optimal(s) => (model.optimality(s), true),
-        Answer::Infeasible(c) => certificate(model.farkas(c)),
-        Answer::Unbounded(d) => certificate(model.ray(d)),
-        Answer::Unknown => (Measures::new(), false),
-    }
+    let usable = measures.iter().all(|(check, &value)| {
+        let limit = if signed(check) { -BASE } else { FACTOR * BASE };
+        value.is_finite() && (matches!(answer, Answer::Optimal(_)) || value <= limit)
+    });
+    (measures, usable)
 }
 
 fn unusable(problem: &str, solve: &Reference) -> String {
     match solve.result {
         Answer::Unknown => format!("{problem}: {}", solve.status),
+        Answer::Optimal(_) => format!("{problem}: invalid solution or nonfinite residual"),
         _ => format!("{problem}: {} certificate fails its checks", solve.status),
     }
 }
@@ -301,6 +296,11 @@ fn verify_with(
     time_limit: f64,
     tamper: &dyn Fn(&mut Solution),
 ) -> Record {
+    if let Err(e) = problem.validate() {
+        let mut r = Record::new(String::new(), DEFAULT);
+        r.fail("input_structure", e.to_string());
+        return r.finish();
+    }
     let first = verify_at(problem.clone(), presolver, DEFAULT, time_limit, tamper);
     if !first.retryable() {
         return first;
@@ -363,7 +363,11 @@ fn verify_at(
                 if !usable {
                     r.inconclusive(unusable("original", &reference));
                 }
-                let objective = r.original.as_ref().and_then(|o| o.objective);
+                let objective = r
+                    .original
+                    .as_ref()
+                    .and_then(|o| o.objective)
+                    .filter(|_| usable);
                 (Kind::of(&reference.result).filter(|_| usable), objective)
             }
         };
@@ -389,9 +393,14 @@ fn verify_at(
         if let Some(f) = reference_objective {
             let value = model.objective(&solution.x);
             let error = relative(value, f);
-            let feasible = ["primal_rows", "primal_bounds", "primal_cones"]
-                .iter()
-                .all(|k| r.checks.get(k).is_none_or(|&v| v <= tolerance));
+            let feasible = [
+                "primal_rows",
+                "primal_bounds",
+                "primal_slack",
+                "primal_cones",
+            ]
+            .iter()
+            .all(|k| r.checks.get(k).is_none_or(|&v| v <= tolerance));
             if error > objective && value < f && feasible {
                 r.checks.insert("objective", error);
                 r.inconclusive(format!(
@@ -421,8 +430,8 @@ fn verify_at(
             compare(&mut r, Kind::Unbounded, "presolve");
         }
         Outcome::Reduced(reduced) => {
-            if let Err(e) = well_formed(&reduced.problem) {
-                r.fail("reduced_structure", e);
+            if let Err(e) = reduced.problem.validate() {
+                r.fail("reduced_structure", e.to_string());
                 return r.finish();
             }
             let reduced_model = Model::new(&reduced.problem);
@@ -497,94 +506,9 @@ fn identical(a: &Problem, b: &Problem) -> bool {
         && a.cones == b.cones
 }
 
-fn valid_csc(m: &CscMatrix) -> Result<(), String> {
-    CscMatrixRef::new(
-        m.rows(),
-        m.columns(),
-        m.column_pointers(),
-        m.row_indices(),
-        m.values(),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
-/// Dimensions, sparse structure, finite data, an upper-triangular `P`, and
-/// cone blocks that match their rows.
-fn well_formed(p: &Problem) -> Result<(), String> {
-    let n = p.c.len();
-    if p.a.columns() != n || p.a.rows() != p.rows.len() {
-        return Err(format!(
-            "A is {}x{} for {} rows and {n} variables",
-            p.a.rows(),
-            p.a.columns(),
-            p.rows.len()
-        ));
-    }
-    if !p.variable_bounds.is_empty() && p.variable_bounds.len() != n {
-        return Err(format!(
-            "{} variable bounds for {n} variables",
-            p.variable_bounds.len()
-        ));
-    }
-    valid_csc(&p.a).map_err(|e| format!("A: {e}"))?;
-    if let Some(q) = &p.p {
-        if q.rows() != n || q.columns() != n {
-            return Err(format!(
-                "P is {}x{} for {n} variables",
-                q.rows(),
-                q.columns()
-            ));
-        }
-        valid_csc(q).map_err(|e| format!("P: {e}"))?;
-        if (0..n).any(|j| q.as_ref().column(j).any(|(i, _)| i > j)) {
-            return Err("P has entries below the diagonal".into());
-        }
-    }
-    if !p.c.iter().all(|v| v.is_finite()) || !p.c0.is_finite() {
-        return Err("objective has non-finite values".into());
-    }
-    let bad = |b: presolve::problem::Bounds| {
-        b.lower.is_nan()
-            || b.upper.is_nan()
-            || b.lower == f64::INFINITY
-            || b.upper == f64::NEG_INFINITY
-    };
-    if p.variable_bounds.iter().any(|&b| bad(b)) {
-        return Err("variable bounds are NaN or empty at infinity".into());
-    }
-    let mut counts = vec![0; p.cones.len()];
-    for row in &p.rows {
-        match *row {
-            Constraint::Linear(b) if bad(b) => {
-                return Err("row bounds are NaN or empty at infinity".into());
-            }
-            Constraint::Linear(_) => {}
-            Constraint::Cone { rhs, block } => {
-                if !rhs.is_finite() || block >= counts.len() {
-                    return Err(format!("cone row with rhs {rhs} in block {block}"));
-                }
-                counts[block] += 1;
-            }
-        }
-    }
-    if let Some(k) = (0..counts.len()).find(|&k| counts[k] != p.cones[k].dimension()) {
-        return Err(format!(
-            "cone block {k} has {} rows for {:?}",
-            counts[k], p.cones[k]
-        ));
-    }
-    Ok(())
-}
-
 /// Verify `instances` on `jobs` worker threads, zero meaning one per core.
-pub fn run(
-    instances: &[Instance],
-    profile: Profile,
-    jobs: usize,
-    time_limit: f64,
-) -> Result<Vec<Record>, String> {
-    let presolver = Presolver::new(profile.settings()).map_err(|e| e.to_string())?;
+pub fn run(instances: &[Instance], jobs: usize, time_limit: f64) -> Result<Vec<Record>, String> {
+    let presolver = presolver();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .build()
@@ -623,10 +547,10 @@ pub fn write(path: &Path, records: &mut [Record]) -> io::Result<()> {
 }
 
 /// Counts by verdict, then every failure and inconclusive instance.
-pub fn summarize(records: &[Record], profile: Profile, wall: Duration) -> String {
+pub fn summarize(records: &[Record], wall: Duration) -> String {
     let count = |v: Verdict| records.iter().filter(|r| r.verdict == v).count();
     let mut s = format!(
-        "{} instances under the {profile:?} profile in {:.1} s wall: {} pass, {} fail, {} inconclusive.\n",
+        "{} instances in {:.1} s wall: {} pass, {} fail, {} inconclusive.\n",
         records.len(),
         wall.as_secs_f64(),
         count(Verdict::Pass),
@@ -679,7 +603,10 @@ pub fn summarize(records: &[Record], profile: Profile, wall: Duration) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use presolve::problem::Bounds;
+    use presolve::{
+        matrix::CscMatrix,
+        problem::{Bounds, Constraint},
+    };
 
     fn bounds(lower: f64, upper: f64) -> Bounds {
         Bounds { lower, upper }
@@ -716,10 +643,6 @@ mod tests {
             variable_bounds: variables.to_vec(),
             cones: Vec::new(),
         }
-    }
-
-    fn presolver() -> Presolver {
-        Presolver::new(Profile::Default.settings()).unwrap()
     }
 
     /// Fixed x4 and x5, with rows long enough to leave a reduced LP.
@@ -794,6 +717,41 @@ mod tests {
     }
 
     #[test]
+    fn malformed_solutions_fail_before_evaluating_residuals() {
+        let check = |corrupt: fn(&mut Solution)| {
+            let record = verify_with(lp(), &presolver(), 10.0, &corrupt);
+            assert_eq!(record.verdict, Verdict::Fail, "{record:?}");
+            assert!(record.checks.contains_key("invalid_solution"));
+        };
+        check(|s| s.z[0] = f64::NAN);
+        check(|s| s.y[0] = f64::INFINITY);
+        check(|s| s.x.push(0.0));
+        check(|s| s.z.clear());
+    }
+
+    #[test]
+    fn verify_the_returned_conic_slack() {
+        // x = 1 and 2x + s = 3. Both 1 and 2 are in the cone. Only 1 fits.
+        let mut p = problem(&[0.], None, &[(&[2.], Bounds::FREE)], &[Bounds::fixed(1.)]);
+        p.rows[0] = Constraint::Cone { block: 0, rhs: 3. };
+        p.cones.push(presolve::problem::Cone::Nonnegative(1));
+        let check = |s| verify_with(p.clone(), &presolver(), 10.0, &|v| v.conic_slack[0] = s);
+        let valid = verify(p.clone(), &presolver(), 10.0);
+        assert_eq!(valid.verdict, Verdict::Pass, "{valid:?}");
+        let inconsistent = check(2.);
+        assert_eq!(inconsistent.verdict, Verdict::Fail, "{inconsistent:?}");
+        assert!(inconsistent.checks["primal_slack"] > BASE);
+        assert_eq!(inconsistent.checks["primal_cones"], 0.);
+        assert!(check(-42.).checks["primal_cones"] > BASE);
+        assert_eq!(check(f64::NAN).verdict, Verdict::Fail);
+        let corrupted = verify_with(p.clone(), &presolver(), 10.0, &|v| {
+            v.conic_slack[0] = 2.;
+            v.conic_dual[0] = 1.;
+        });
+        assert_eq!(corrupted.checks["complementarity"], 2.0 / p.c0);
+    }
+
+    #[test]
     fn infeasible_and_unbounded_problems_pass() {
         let inf = f64::INFINITY;
         let infeasible = problem(
@@ -821,10 +779,12 @@ mod tests {
     }
 
     #[test]
-    fn malformed_reduced_problems_are_detected() {
+    fn malformed_input_is_rejected_before_calling_the_solver() {
         let mut p = lp();
-        assert!(well_formed(&p).is_ok());
+        assert!(p.validate().is_ok());
         p.p = Some(CscMatrix::from_triplets(6, 6, vec![1], vec![0], vec![1.0]).unwrap());
-        assert!(well_formed(&p).unwrap_err().contains("below the diagonal"));
+        let record = verify(p, &presolver(), 10.0);
+        assert_eq!(record.verdict, Verdict::Fail);
+        assert_eq!(record.failures[0].check, "input_structure");
     }
 }

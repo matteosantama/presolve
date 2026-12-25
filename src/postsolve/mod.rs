@@ -4,7 +4,6 @@ mod solution;
 pub use solution::{CertificateRef, PrimalCertificate, Solution, SolutionMut, SolutionRef};
 
 use crate::model::tape::{Point, Recovery, RecoveryTape};
-use std::sync::Arc;
 
 /// Working indices remain stable through rules; auxiliary variables are appended.
 /// These maps lift compact reduced coordinates into that working index space.
@@ -12,7 +11,7 @@ use std::sync::Arc;
 /// caller's original linear rows and cone coordinates.
 #[derive(Debug)]
 pub(crate) struct Coordinates {
-    pub(crate) compact_to_stable_columns: Arc<Vec<usize>>,
+    pub(crate) compact_to_stable_columns: Vec<usize>,
     pub(crate) compact_to_stable_linear_rows: Vec<usize>,
     pub(crate) compact_to_stable_conic_rows: Vec<usize>,
 }
@@ -157,18 +156,19 @@ impl Coordinates {
             p.y[i] = -v;
         }
     }
-    /// Compact coordinates of a working point, as `(x, z, y, conic_dual)`.
-    fn gather(&self, p: &Point) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    fn gather(&self, p: &Point, conic_slack: Vec<f64>) -> Solution {
         let pick = |map: &[usize], from: &[f64]| map.iter().map(|&k| from[k]).collect();
-        (
-            pick(&self.compact_to_stable_columns, &p.x),
-            pick(&self.compact_to_stable_columns, &p.z),
-            pick(&self.compact_to_stable_linear_rows, &p.y),
-            self.compact_to_stable_conic_rows
+        Solution {
+            x: pick(&self.compact_to_stable_columns, &p.x),
+            z: pick(&self.compact_to_stable_columns, &p.z),
+            y: pick(&self.compact_to_stable_linear_rows, &p.y),
+            conic_dual: self
+                .compact_to_stable_conic_rows
                 .iter()
                 .map(|&i| -p.y[i])
                 .collect(),
-        )
+            conic_slack,
+        }
     }
 }
 impl Postsolve {
@@ -223,9 +223,14 @@ impl Postsolve {
     pub fn reduced_conic_dimension(&self) -> usize {
         self.coordinates.compact_to_stable_conic_rows.len()
     }
-    /// Recover into reusable caller buffers without allocating. Dimensions and
-    /// workspace compatibility are the caller's responsibility.
+    /// Recover into reusable caller buffers without allocating. Panics if
+    /// the input, output or workspace dimensions do not match this map.
     pub fn recover_into(&self, point: SolutionRef<'_>, out: SolutionMut<'_>, work: &mut Workspace) {
+        out.as_ref().assert_dimensions(
+            self.original_columns,
+            self.input_linear.len(),
+            self.input_conic.len(),
+        );
         let recovered = self.recover_borrowed(point, work);
         recovered
             .original
@@ -240,6 +245,18 @@ impl Postsolve {
         point: SolutionRef<'_>,
         work: &'a mut Workspace,
     ) -> RecoveredSolution<'a> {
+        point.assert_dimensions(
+            self.coordinates.compact_to_stable_columns.len(),
+            self.coordinates.compact_to_stable_linear_rows.len(),
+            self.reduced_conic_dimension(),
+        );
+        assert!(
+            work.original_columns == self.original_columns
+                && work.point.x.len() == self.total_columns
+                && work.point.y.len() == self.total_rows
+                && work.slacks.is_empty() == self.input_conic.is_empty(),
+            "incompatible postsolve workspace"
+        );
         let p = &mut work.point;
         p.x.fill(0.);
         p.y.fill(0.);
@@ -269,6 +286,11 @@ impl Postsolve {
         out
     }
     pub fn recover_primal_ray(&self, x: &[f64]) -> Vec<f64> {
+        assert_eq!(
+            x.len(),
+            self.coordinates.compact_to_stable_columns.len(),
+            "wrong ray length"
+        );
         let mut p = self.lift(SolutionRef {
             x,
             y: &[],
@@ -281,6 +303,11 @@ impl Postsolve {
         p.x
     }
     pub fn recover_primal_certificate(&self, c: CertificateRef<'_>) -> PrimalCertificate {
+        c.assert_dimensions(
+            self.coordinates.compact_to_stable_columns.len(),
+            self.coordinates.compact_to_stable_linear_rows.len(),
+            self.reduced_conic_dimension(),
+        );
         let mut p = self.lift(SolutionRef {
             x: &[],
             y: c.y,
@@ -293,35 +320,36 @@ impl Postsolve {
         PrimalCertificate { y, z, conic_dual }
     }
     pub fn reduce_warm_start(&self, point: SolutionRef<'_>) -> Solution {
+        point.assert_dimensions(
+            self.original_columns,
+            self.input_linear.len(),
+            self.input_conic.len(),
+        );
         let mut p = Point::zeros(self.total_columns, self.total_rows);
         self.original().scatter(&mut p, point);
-        self.tape.reduce_point(&mut p);
-        let (x, z, y, conic_dual) = self.coordinates.gather(&p);
-        let conic_slack =
-            if !self.input_conic.is_empty() && self.tape.transforms_conic_coordinates() {
-                let mut slacks = vec![0.0; self.total_rows];
-                for (&row, &value) in self.input_conic.iter().zip(point.conic_slack) {
-                    slacks[row] = value;
-                }
-                self.tape.reduce_slacks(&mut slacks);
-                self.coordinates
-                    .compact_to_stable_conic_rows
-                    .iter()
-                    .map(|&row| slacks[row])
-                    .collect()
-            } else {
-                self.direct_slacks
-                    .iter()
-                    .map(|&(original, _)| point.conic_slack[original])
-                    .collect()
-            };
-        Solution {
-            x,
-            z,
-            y,
-            conic_dual,
-            conic_slack,
-        }
+        let mut slacks = if self.direct_slacks.len() == self.reduced_conic_dimension() {
+            Vec::new()
+        } else {
+            let mut slacks = vec![0.0; self.total_rows];
+            for (&row, &value) in self.input_conic.iter().zip(point.conic_slack) {
+                slacks[row] = value;
+            }
+            slacks
+        };
+        self.tape.reduce_point(&mut p, &mut slacks);
+        let conic_slack = if slacks.is_empty() {
+            self.direct_slacks
+                .iter()
+                .map(|&(original, _)| point.conic_slack[original])
+                .collect()
+        } else {
+            self.coordinates
+                .compact_to_stable_conic_rows
+                .iter()
+                .map(|&row| slacks[row])
+                .collect()
+        };
+        self.coordinates.gather(&p, conic_slack)
     }
 }
 
@@ -334,7 +362,7 @@ mod tests {
         let postsolve = Postsolve {
             tape: RecoveryTape::default(),
             coordinates: Coordinates {
-                compact_to_stable_columns: Arc::new(vec![0, 2]),
+                compact_to_stable_columns: vec![0, 2],
                 compact_to_stable_linear_rows: vec![2, 0],
                 compact_to_stable_conic_rows: vec![3, 1],
             },

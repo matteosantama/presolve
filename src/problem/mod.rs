@@ -2,16 +2,15 @@
 mod bounds;
 mod cone;
 mod conic;
+mod validate;
 
 pub use bounds::Bounds;
 pub use cone::Cone;
 pub(crate) use cone::Membership;
 pub use conic::{ConicData, ConicExport, ConicMap};
+pub use validate::ProblemError;
 
-use crate::{
-    matrix::{CscMatrix, sparse::SymmetricMatrix},
-    model::objective::Objective,
-};
+use crate::matrix::CscMatrix;
 
 /// One row of the shared constraint matrix. Cone coordinates in a block are
 /// consecutive; `block` indexes the cone list, independently of opaque IDs.
@@ -36,8 +35,8 @@ pub enum Constraint {
 ///
 /// Sparse columns must have sorted unique row indices and finite
 /// coefficients, cone dimensions must agree with their row blocks, and
-/// dimensions and nonzero counts must fit below `u32::MAX`. No validation is
-/// performed by `presolve`.
+/// dimensions and nonzero counts must fit below `u32::MAX`. Call
+/// [`Problem::validate`] before presolve to check these requirements.
 #[derive(Clone, Debug)]
 pub struct Problem {
     pub p: Option<CscMatrix>,
@@ -72,19 +71,6 @@ impl Problem {
             Bounds::FREE
         } else {
             self.variable_bounds[j]
-        }
-    }
-    /// The working objective: a symmetric copy of the Hessian and the moved
-    /// linear coefficients.
-    pub(crate) fn take_objective(&mut self) -> Objective {
-        Objective {
-            p: self.p.as_ref().map_or_else(
-                || SymmetricMatrix::zeros(self.c.len()),
-                |p| SymmetricMatrix::from_upper_columns(p.columns(), |j| p.as_ref().column(j)),
-            ),
-            c: std::mem::take(&mut self.c),
-            constant: self.c0,
-            scratch: Default::default(),
         }
     }
 }

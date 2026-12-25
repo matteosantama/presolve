@@ -3,6 +3,9 @@
 //! Deduplicated work queues keyed by stable problem indices.
 //! A drained batch is distinct from the next scheduling round.
 
+use super::RowDomain;
+use crate::{matrix::linked::LinkedMatrix, problem::Bounds};
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Worklist {
     entries: Vec<usize>,
@@ -155,7 +158,20 @@ impl ActivityRows {
     }
 }
 
+/// Bound changes visit every incident row. Cache its queue eligibility in
+/// one byte so only cone rows need another look at the full domain.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum RowKind {
+    Other,
+    Cone,
+    DoubletonEquality,
+    LongerEquality,
+}
+
 pub(crate) struct Queues {
+    row_kinds: Vec<RowKind>,
+    pub changed_cones: Worklist,
     pub empty_rows: Worklist,
     pub singleton_rows: Worklist,
     pub doubleton_rows: Worklist,
@@ -168,36 +184,94 @@ pub(crate) struct Queues {
 }
 
 impl Queues {
-    pub fn new(rows: usize, columns: usize) -> Self {
-        Self {
-            empty_rows: Worklist::new(rows),
-            singleton_rows: Worklist::new(rows),
-            doubleton_rows: Worklist::new(rows),
-            short_equalities: Worklist::new(rows),
-            empty_columns: Worklist::new(columns),
-            singleton_columns: Worklist::new(columns),
-            changed_activities: ActivityRows::new(rows),
-            fixed_columns: Worklist::new(columns),
-            unlocked_columns: Worklist::with_capacity(columns),
+    pub(super) fn new(a: &LinkedMatrix, rows: &[RowDomain], bounds: &[Bounds]) -> Self {
+        let m = rows.len();
+        let n = bounds.len();
+        let mut queues = Self {
+            row_kinds: vec![RowKind::Other; m],
+            changed_cones: Worklist::default(),
+            empty_rows: Worklist::new(m),
+            singleton_rows: Worklist::new(m),
+            doubleton_rows: Worklist::new(m),
+            short_equalities: Worklist::new(m),
+            empty_columns: Worklist::new(n),
+            singleton_columns: Worklist::new(n),
+            changed_activities: ActivityRows::new(m),
+            fixed_columns: Worklist::new(n),
+            unlocked_columns: Worklist::with_capacity(n),
+        };
+        for (i, &domain) in rows.iter().enumerate() {
+            queues.row_changed(i, domain, a.row(i).len());
         }
+        for (j, b) in bounds.iter().enumerate() {
+            queues.column_changed(j, a);
+            if b.equality() {
+                queues.fixed_columns.push(j);
+            }
+        }
+        queues
     }
 
+    /// Initial seeding and subsequent structural edits use the same classification.
     #[inline]
-    pub fn row_changed(&mut self, row: usize, size: usize, equality: bool) {
+    pub(super) fn row_changed(&mut self, row: usize, domain: RowDomain, size: usize) {
+        self.row_kinds[row] = match domain {
+            RowDomain::Cone { block, .. } => {
+                self.changed_cones.push(block);
+                RowKind::Cone
+            }
+            RowDomain::Linear(b) if b.equality() => match size {
+                2 => RowKind::DoubletonEquality,
+                3.. => RowKind::LongerEquality,
+                _ => RowKind::Other,
+            },
+            _ => RowKind::Other,
+        };
+        if matches!(domain, RowDomain::Deleted) {
+            return;
+        }
         match size {
             0 => self.empty_rows.push(row),
             1 => self.singleton_rows.push(row),
-            2 if equality => self.doubleton_rows.push(row),
-            3.. if equality => self.short_equalities.push(row),
-            _ => {}
+            _ => self.queue_equality(row),
         }
         self.changed_activities.push(row);
     }
 
     #[inline]
-    pub fn column_changed(&mut self, column: usize, size: usize) {
+    pub(super) fn bound_changed(&mut self, row: usize, domain: &RowDomain, require_free: bool) {
+        self.changed_activities.push(row);
+        match self.row_kinds[row] {
+            RowKind::Cone => {
+                if let RowDomain::Cone { block, .. } = *domain {
+                    self.changed_cones.push(block);
+                }
+            }
+            RowKind::LongerEquality if require_free => {}
+            _ => self.queue_equality(row),
+        }
+    }
+
+    #[inline]
+    fn queue_equality(&mut self, row: usize) {
+        match self.row_kinds[row] {
+            RowKind::DoubletonEquality => self.doubleton_rows.push(row),
+            RowKind::LongerEquality => self.short_equalities.push(row),
+            _ => {}
+        }
+    }
+
+    /// A pivot's degree or curvature can change without editing its equality.
+    pub(crate) fn requeue_equalities(&mut self) {
+        for row in 0..self.row_kinds.len() {
+            self.queue_equality(row);
+        }
+    }
+
+    #[inline]
+    pub(super) fn column_changed(&mut self, column: usize, a: &LinkedMatrix) {
         self.unlocked_columns.push(column);
-        match size {
+        match a.column(column).len() {
             0 => self.empty_columns.push(column),
             1 => self.singleton_columns.push(column),
             _ => {}
