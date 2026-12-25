@@ -6,7 +6,6 @@ use crate::{
     problem::{Cone, Constraint, Problem},
     result::{Outcome, ReducedProblem, Size},
 };
-use std::sync::Arc;
 
 impl Model {
     pub(crate) fn export(self, input: Input) -> (Outcome, Size, bool) {
@@ -75,7 +74,7 @@ fn build_postsolve(
     before: Size,
 ) -> (Postsolve, Vec<Cone>) {
     let coordinates = Coordinates {
-        compact_to_stable_columns: Arc::new(survivors.columns),
+        compact_to_stable_columns: survivors.columns,
         compact_to_stable_linear_rows: survivors.linear_rows,
         compact_to_stable_conic_rows: survivors.conic_rows,
     };

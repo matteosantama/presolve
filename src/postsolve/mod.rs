@@ -4,7 +4,6 @@ mod solution;
 pub use solution::{CertificateRef, PrimalCertificate, Solution, SolutionMut, SolutionRef};
 
 use crate::model::tape::{Point, Recovery, RecoveryTape};
-use std::sync::Arc;
 
 /// Working indices remain stable through rules; auxiliary variables are appended.
 /// These maps lift compact reduced coordinates into that working index space.
@@ -12,7 +11,7 @@ use std::sync::Arc;
 /// caller's original linear rows and cone coordinates.
 #[derive(Debug)]
 pub(crate) struct Coordinates {
-    pub(crate) compact_to_stable_columns: Arc<Vec<usize>>,
+    pub(crate) compact_to_stable_columns: Vec<usize>,
     pub(crate) compact_to_stable_linear_rows: Vec<usize>,
     pub(crate) compact_to_stable_conic_rows: Vec<usize>,
 }
@@ -331,7 +330,7 @@ mod tests {
         let postsolve = Postsolve {
             tape: RecoveryTape::default(),
             coordinates: Coordinates {
-                compact_to_stable_columns: Arc::new(vec![0, 2]),
+                compact_to_stable_columns: vec![0, 2],
                 compact_to_stable_linear_rows: vec![2, 0],
                 compact_to_stable_conic_rows: vec![3, 1],
             },
