@@ -351,7 +351,6 @@ impl Model {
         for &(j, _) in &gradient.terms {
             self.queues.column_changed(j, &self.a);
         }
-        self.alive[column] = false;
         let bounds = self.bounds[column];
         let entries = self.a.remove_column(column);
         for &(i, a) in &entries {
@@ -366,13 +365,13 @@ impl Model {
             kept.shift_bound(a, bounds, Bounds::fixed(0.0));
             self.refresh_row(i, kept);
         }
+        self.deactivate_column(column);
         self.record(Record::Fixed {
             column,
             value,
             gradient,
             entries,
         });
-        self.revision += 1;
         true
     }
 
@@ -407,7 +406,6 @@ impl Model {
             removed_bounds: c,
         });
         self.set_bounds(keep, Bounds { lower, upper });
-        self.alive[removed] = false;
         for (i, a) in self.a.remove_column(removed) {
             self.locks[removed].remove(Locks::contribution(a, self.rows[i]));
             self.refresh_row(i, Activity::STALE);
@@ -415,8 +413,8 @@ impl Model {
         for (j, _) in self.objective.p.column(removed) {
             self.queues.column_changed(j, &self.a);
         }
-        self.objective.aggregate(removed);
-        self.revision += 1;
+        self.objective.p.remove_variable(removed);
+        self.deactivate_column(removed);
         true
     }
 
@@ -454,13 +452,12 @@ impl Model {
         for &(k, _) in &slopes {
             self.queues.column_changed(k, &self.a);
         }
-        self.alive[column] = false;
+        self.deactivate_column(column);
         self.record(Record::Eliminated {
             column,
             offset,
             slopes,
         });
-        self.revision += 1;
         true
     }
 
@@ -482,16 +479,15 @@ impl Model {
                     .clone()
             })
             .collect();
-        self.alive[column] = false;
         for equation in &rows {
             self.clear_row(equation.row);
         }
+        self.deactivate_column(column);
         self.record(Record::Unlocked {
             column,
             bounds: self.bounds[column],
             rows,
         });
-        self.revision += 1;
     }
 }
 

@@ -287,13 +287,12 @@ impl Model {
         for &i in chain_rows {
             updates.push((i, Vec::new(), RowDomain::Deleted));
         }
-        for step in &steps {
-            self.alive[step.column] = false;
-            self.objective.c[step.column] = 0.0;
-        }
         self.objective.c[root] = cost;
         self.objective.constant = constant;
         self.replace_rows_batch(updates);
+        for step in &steps {
+            self.deactivate_column(step.column);
+        }
         self.record(Record::DoubletonChain { steps });
         true
     }

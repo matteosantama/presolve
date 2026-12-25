@@ -289,11 +289,6 @@ impl Objective {
                 .iter()
                 .all(|(r, a)| near(a, ratio * self.p.get(r, j)))
     }
-
-    pub fn aggregate(&mut self, column: usize) {
-        self.p.remove_variable(column);
-        self.c[column] = 0.0;
-    }
 }
 
 #[cfg(test)]

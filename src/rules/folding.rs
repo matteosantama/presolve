@@ -335,13 +335,7 @@ impl Model {
         for (group, cost) in column_groups.iter().zip(costs) {
             self.objective.c[group[0]] = cost;
             for &j in &group[1..] {
-                debug_assert!(self.a.column(j).is_empty());
-                self.objective.c[j] = 0.0;
-                // Even an empty supplied Hessian has the original dimensions.
-                // Invalidate reuse when folding changes the variable indexing.
-                self.objective.p.remove_variable(j);
-                self.alive[j] = false;
-                self.revision += 1;
+                self.deactivate_column(j);
             }
         }
         self.record(Record::LpFold {

@@ -130,8 +130,7 @@ impl Model {
         }
         self.clear_row(half);
         self.clear_row(head);
-        self.alive[column] = false;
-        self.objective.c[column] = 0.0;
+        self.deactivate_column(column);
         for &(i, j, _) in &tail {
             self.clear_row(i);
             let diagonal = self.objective.p.get(j, j);
@@ -261,7 +260,7 @@ impl Model {
                 self.clear_row(i);
             }
         }
-        self.alive[q.column] = false;
+        self.deactivate_column(q.column);
         self.record(Record::SharedNorm(Box::new(group)));
     }
 }

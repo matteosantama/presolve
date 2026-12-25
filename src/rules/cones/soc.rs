@@ -176,7 +176,7 @@ impl Model {
         self.replace_row(row, &[(column, -1.0)], self.rows[row]);
         for member in &members[1..] {
             self.clear_row(member.row);
-            self.alive[member.column] = false;
+            self.deactivate_column(member.column);
         }
         self.record(Record::SocAggregated {
             column,

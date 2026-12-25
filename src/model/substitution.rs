@@ -218,7 +218,6 @@ impl Model {
         for &(j, _) in gradient.terms.iter().chain(&staged.slopes) {
             self.queues.column_changed(j, &self.a);
         }
-        self.alive[column] = false;
         // Detach the buffers only for the infallible row edits.
         let mut staged = std::mem::take(staged);
         for update in staged.rows.drain(..) {
@@ -236,6 +235,7 @@ impl Model {
         }
         self.replace_row(row, &staged.entries, domain);
         self.substitution_scratch = staged;
+        self.deactivate_column(column);
         self.record(Record::Substituted {
             column,
             equation,
@@ -243,7 +243,6 @@ impl Model {
             other_rows,
             retained,
         });
-        self.revision += 1;
         Ok(())
     }
 }

@@ -185,6 +185,18 @@ impl Model {
         j
     }
 
+    /// Retire a variable after its constraint and Hessian entries have been
+    /// removed. Its stable index and bounds remain available for recovery.
+    pub(crate) fn deactivate_column(&mut self, column: usize) {
+        debug_assert!(self.alive[column]);
+        debug_assert!(self.a.column(column).is_empty());
+        debug_assert!(self.objective.p.column(column).is_empty());
+        debug_assert_eq!(self.locks[column], Locks::default());
+        self.objective.c[column] = 0.0;
+        self.alive[column] = false;
+        self.revision += 1;
+    }
+
     pub(crate) fn set_bounds(&mut self, column: usize, bounds: Bounds) {
         let old = std::mem::replace(&mut self.bounds[column], bounds);
         if bounds.equality() {
