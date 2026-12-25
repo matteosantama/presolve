@@ -2,11 +2,13 @@
 mod bounds;
 mod cone;
 mod conic;
+mod validate;
 
 pub use bounds::Bounds;
 pub use cone::Cone;
 pub(crate) use cone::Membership;
 pub use conic::{ConicData, ConicExport, ConicMap};
+pub use validate::ProblemError;
 
 use crate::matrix::CscMatrix;
 
@@ -33,8 +35,8 @@ pub enum Constraint {
 ///
 /// Sparse columns must have sorted unique row indices and finite
 /// coefficients, cone dimensions must agree with their row blocks, and
-/// dimensions and nonzero counts must fit below `u32::MAX`. No validation is
-/// performed by `presolve`.
+/// dimensions and nonzero counts must fit below `u32::MAX`. Call
+/// [`Problem::validate`] before presolve to check these requirements.
 #[derive(Clone, Debug)]
 pub struct Problem {
     pub p: Option<CscMatrix>,

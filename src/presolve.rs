@@ -63,7 +63,7 @@ impl Presolver {
 
     /// Consume a problem, reusing this presolver's threads. The time budget and
     /// elapsed statistic start fresh for each call and exclude `Self::new`.
-    /// Input validity is the caller's responsibility.
+    /// Use [`Problem::validate`] to check untrusted input before calling this method.
     pub fn presolve(&self, problem: Problem) -> PresolveResult {
         let start = Instant::now();
         let deadline = start + self.settings.time_limit.min(MAX_BUDGET);

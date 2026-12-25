@@ -223,9 +223,14 @@ impl Postsolve {
     pub fn reduced_conic_dimension(&self) -> usize {
         self.coordinates.compact_to_stable_conic_rows.len()
     }
-    /// Recover into reusable caller buffers without allocating. Dimensions and
-    /// workspace compatibility are the caller's responsibility.
+    /// Recover into reusable caller buffers without allocating. Panics if
+    /// the input, output or workspace dimensions do not match this map.
     pub fn recover_into(&self, point: SolutionRef<'_>, out: SolutionMut<'_>, work: &mut Workspace) {
+        out.as_ref().assert_dimensions(
+            self.original_columns,
+            self.input_linear.len(),
+            self.input_conic.len(),
+        );
         let recovered = self.recover_borrowed(point, work);
         recovered
             .original
@@ -240,6 +245,18 @@ impl Postsolve {
         point: SolutionRef<'_>,
         work: &'a mut Workspace,
     ) -> RecoveredSolution<'a> {
+        point.assert_dimensions(
+            self.coordinates.compact_to_stable_columns.len(),
+            self.coordinates.compact_to_stable_linear_rows.len(),
+            self.reduced_conic_dimension(),
+        );
+        assert!(
+            work.original_columns == self.original_columns
+                && work.point.x.len() == self.total_columns
+                && work.point.y.len() == self.total_rows
+                && work.slacks.is_empty() == self.input_conic.is_empty(),
+            "incompatible postsolve workspace"
+        );
         let p = &mut work.point;
         p.x.fill(0.);
         p.y.fill(0.);
@@ -269,6 +286,11 @@ impl Postsolve {
         out
     }
     pub fn recover_primal_ray(&self, x: &[f64]) -> Vec<f64> {
+        assert_eq!(
+            x.len(),
+            self.coordinates.compact_to_stable_columns.len(),
+            "wrong ray length"
+        );
         let mut p = self.lift(SolutionRef {
             x,
             y: &[],
@@ -281,6 +303,11 @@ impl Postsolve {
         p.x
     }
     pub fn recover_primal_certificate(&self, c: CertificateRef<'_>) -> PrimalCertificate {
+        c.assert_dimensions(
+            self.coordinates.compact_to_stable_columns.len(),
+            self.coordinates.compact_to_stable_linear_rows.len(),
+            self.reduced_conic_dimension(),
+        );
         let mut p = self.lift(SolutionRef {
             x: &[],
             y: c.y,
@@ -293,6 +320,11 @@ impl Postsolve {
         PrimalCertificate { y, z, conic_dual }
     }
     pub fn reduce_warm_start(&self, point: SolutionRef<'_>) -> Solution {
+        point.assert_dimensions(
+            self.original_columns,
+            self.input_linear.len(),
+            self.input_conic.len(),
+        );
         let mut p = Point::zeros(self.total_columns, self.total_rows);
         self.original().scatter(&mut p, point);
         let mut slacks = if self.direct_slacks.len() == self.reduced_conic_dimension() {

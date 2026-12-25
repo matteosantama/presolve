@@ -23,6 +23,29 @@ pub struct SolutionMut<'a> {
     pub conic_dual: &'a mut [f64],
     pub conic_slack: &'a mut [f64],
 }
+impl SolutionMut<'_> {
+    pub(super) fn as_ref(&self) -> SolutionRef<'_> {
+        SolutionRef {
+            x: self.x,
+            y: self.y,
+            z: self.z,
+            conic_dual: self.conic_dual,
+            conic_slack: self.conic_slack,
+        }
+    }
+}
+impl SolutionRef<'_> {
+    pub(super) fn assert_dimensions(self, n: usize, linear: usize, conic: usize) {
+        assert_eq!(self.x.len(), n, "wrong primal vector length");
+        assert_eq!(self.conic_slack.len(), conic, "wrong conic slack length");
+        CertificateRef {
+            y: self.y,
+            z: self.z,
+            conic_dual: self.conic_dual,
+        }
+        .assert_dimensions(n, linear, conic);
+    }
+}
 impl Solution {
     pub fn as_mut(&mut self) -> SolutionMut<'_> {
         SolutionMut {
@@ -58,6 +81,13 @@ pub struct CertificateRef<'a> {
     pub y: &'a [f64],
     pub z: &'a [f64],
     pub conic_dual: &'a [f64],
+}
+impl CertificateRef<'_> {
+    pub(crate) fn assert_dimensions(self, n: usize, linear: usize, conic: usize) {
+        assert_eq!(self.y.len(), linear, "wrong linear multiplier length");
+        assert_eq!(self.z.len(), n, "wrong bound multiplier length");
+        assert_eq!(self.conic_dual.len(), conic, "wrong conic dual length");
+    }
 }
 impl PrimalCertificate {
     pub fn as_ref(&self) -> CertificateRef<'_> {

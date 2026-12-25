@@ -37,9 +37,8 @@ use crate::corpus::Instance;
 use crate::mps;
 use crate::reference::{self, Answer, Reference};
 use crate::run::{panic_message, presolver};
-use presolve::matrix::{CscMatrix, CscMatrixRef};
 use presolve::postsolve::Solution;
-use presolve::problem::{Constraint, Problem};
+use presolve::problem::Problem;
 use presolve::{Outcome, Presolver};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -297,6 +296,11 @@ fn verify_with(
     time_limit: f64,
     tamper: &dyn Fn(&mut Solution),
 ) -> Record {
+    if let Err(e) = problem.validate() {
+        let mut r = Record::new(String::new(), DEFAULT);
+        r.fail("input_structure", e.to_string());
+        return r.finish();
+    }
     let first = verify_at(problem.clone(), presolver, DEFAULT, time_limit, tamper);
     if !first.retryable() {
         return first;
@@ -426,8 +430,8 @@ fn verify_at(
             compare(&mut r, Kind::Unbounded, "presolve");
         }
         Outcome::Reduced(reduced) => {
-            if let Err(e) = well_formed(&reduced.problem) {
-                r.fail("reduced_structure", e);
+            if let Err(e) = reduced.problem.validate() {
+                r.fail("reduced_structure", e.to_string());
                 return r.finish();
             }
             let reduced_model = Model::new(&reduced.problem);
@@ -500,86 +504,6 @@ fn identical(a: &Problem, b: &Problem) -> bool {
         && a.rows == b.rows
         && a.variable_bounds == b.variable_bounds
         && a.cones == b.cones
-}
-
-fn valid_csc(m: &CscMatrix) -> Result<(), String> {
-    CscMatrixRef::new(
-        m.rows(),
-        m.columns(),
-        m.column_pointers(),
-        m.row_indices(),
-        m.values(),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
-/// Dimensions, sparse structure, finite data, an upper-triangular `P`, and
-/// cone blocks that match their rows.
-fn well_formed(p: &Problem) -> Result<(), String> {
-    let n = p.c.len();
-    if p.a.columns() != n || p.a.rows() != p.rows.len() {
-        return Err(format!(
-            "A is {}x{} for {} rows and {n} variables",
-            p.a.rows(),
-            p.a.columns(),
-            p.rows.len()
-        ));
-    }
-    if !p.variable_bounds.is_empty() && p.variable_bounds.len() != n {
-        return Err(format!(
-            "{} variable bounds for {n} variables",
-            p.variable_bounds.len()
-        ));
-    }
-    valid_csc(&p.a).map_err(|e| format!("A: {e}"))?;
-    if let Some(q) = &p.p {
-        if q.rows() != n || q.columns() != n {
-            return Err(format!(
-                "P is {}x{} for {n} variables",
-                q.rows(),
-                q.columns()
-            ));
-        }
-        valid_csc(q).map_err(|e| format!("P: {e}"))?;
-        if (0..n).any(|j| q.as_ref().column(j).any(|(i, _)| i > j)) {
-            return Err("P has entries below the diagonal".into());
-        }
-    }
-    if !p.c.iter().all(|v| v.is_finite()) || !p.c0.is_finite() {
-        return Err("objective has non-finite values".into());
-    }
-    let bad = |b: presolve::problem::Bounds| {
-        b.lower.is_nan()
-            || b.upper.is_nan()
-            || b.lower == f64::INFINITY
-            || b.upper == f64::NEG_INFINITY
-    };
-    if p.variable_bounds.iter().any(|&b| bad(b)) {
-        return Err("variable bounds are NaN or empty at infinity".into());
-    }
-    let mut counts = vec![0; p.cones.len()];
-    for row in &p.rows {
-        match *row {
-            Constraint::Linear(b) if bad(b) => {
-                return Err("row bounds are NaN or empty at infinity".into());
-            }
-            Constraint::Linear(_) => {}
-            Constraint::Cone { rhs, block } => {
-                if !rhs.is_finite() || block >= counts.len() {
-                    return Err(format!("cone row with rhs {rhs} in block {block}"));
-                }
-                counts[block] += 1;
-            }
-        }
-    }
-    if let Some(k) = (0..counts.len()).find(|&k| counts[k] != p.cones[k].dimension()) {
-        return Err(format!(
-            "cone block {k} has {} rows for {:?}",
-            counts[k], p.cones[k]
-        ));
-    }
-    Ok(())
 }
 
 /// Verify `instances` on `jobs` worker threads, zero meaning one per core.
@@ -679,7 +603,10 @@ pub fn summarize(records: &[Record], wall: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use presolve::problem::Bounds;
+    use presolve::{
+        matrix::CscMatrix,
+        problem::{Bounds, Constraint},
+    };
 
     fn bounds(lower: f64, upper: f64) -> Bounds {
         Bounds { lower, upper }
@@ -852,10 +779,12 @@ mod tests {
     }
 
     #[test]
-    fn malformed_reduced_problems_are_detected() {
+    fn malformed_input_is_rejected_before_calling_the_solver() {
         let mut p = lp();
-        assert!(well_formed(&p).is_ok());
+        assert!(p.validate().is_ok());
         p.p = Some(CscMatrix::from_triplets(6, 6, vec![1], vec![0], vec![1.0]).unwrap());
-        assert!(well_formed(&p).unwrap_err().contains("below the diagonal"));
+        let record = verify(p, &presolver(), 10.0);
+        assert_eq!(record.verdict, Verdict::Fail);
+        assert_eq!(record.failures[0].check, "input_structure");
     }
 }
