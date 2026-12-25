@@ -5,8 +5,10 @@ The library simplifies a problem before it reaches a solver, then maps solutions
 and certificates back to the original variables and constraints.
 
 The default settings enable structural LP reductions and a final parallel-row
-scan while limiting work and preventing Hessian growth. Equality dependency
-checks, dual propagation, and dominated columns can be enabled independently.
+scan. Standard substitutions limit fill and reject net growth in Hessian
+nonzeros by default. Squared-norm epigraph elimination can add diagonal
+entries to the Hessian. Equality dependency checks, dual propagation, and
+dominated columns can be enabled independently.
 
 ## Installation
 
@@ -41,9 +43,12 @@ these two row domains for readability.
   a constraint. An incident conic row conservatively locks both directions.
 - **Fill** means newly introduced nonzero coefficients during a transformation.
 
-The caller validates dimensions, sparse structure, finite coefficients, bound
-consistency, convexity, and cone geometry. Supply only the upper triangle of `P`.
-Empty `variable_bounds` means all variables are free. See
+Supply only the upper triangle of `P`. Empty `variable_bounds` means all
+variables are free. Call `problem.validate()?` to check dimensions, CSC
+structure, finite data, bounds, and cone blocks before presolve or conic
+export. Both operations skip this scan. Each cone block must occupy consecutive
+rows, but blocks may appear in any order. The caller remains responsible for
+convexity and the geometry of opaque cones. See
 [problem data](src/problem/mod.rs) and [cone conventions](src/problem/cone.rs).
 
 ## Rule catalog
@@ -241,8 +246,9 @@ Bounds on an eliminated variable that are not proved implied become a linear
 row on the remaining variables. Thus a substitution may remove a column while
 retaining a transformed row. These rules reject nonfinite arithmetic and limit
 fill according to `substitution.max_fill`. Setting that limit to `usize::MAX`
-removes the cap. Net Hessian growth still requires
-`substitution.allow_hessian_growth` to be enabled.
+removes the cap. For standard substitutions, net Hessian growth requires
+`substitution.allow_hessian_growth`. The optional `quadratic_residuals` rule
+allows growth within its own fill limit of `min(substitution.max_fill, 4)`.
 See the [substitution rules](src/rules/substitution.rs),
 [constraint updates](src/model/substitution.rs), and [objective updates](src/model/objective.rs).
 
@@ -290,12 +296,14 @@ variables, then shorter columns. Default substitutions remove both the variable
 and equality, leave `P` unchanged, and cap fill by the removed entries.
 
 `settings.equalities` can widen the row and column limits, admit bounded and
-quadratic pivots, remove the no-growth restriction on total constraint and
-Hessian nonzeros, and change the work allowance. Necessary bounds on a bounded
-pivot become a ranged row; bounds proved implied are omitted. `relative_pivot`
-defaults to `1.0` (maximum magnitude); lower values permit amplification and
-should be evaluated for the intended models. `max_pivot_attempts` defaults to
-`1`; raising it tries other eligible pivots after transactional rejection.
+quadratic pivots, and change the work allowance. `equalities.preserve_nonzeros`
+limits the combined nonzeros in the constraint matrix and Hessian.
+`substitution.allow_hessian_growth` controls growth in the Hessian alone.
+Necessary bounds on a bounded pivot become a ranged row. Bounds proved
+implied are omitted. `relative_pivot` defaults to `1.0` (maximum magnitude).
+Lower values permit amplification and should be tested on the intended models.
+`max_pivot_attempts` defaults to `1`. Raising it lets the rule try other
+eligible pivots after a rejected substitution.
 `cost_aware` ranks candidates using estimated constraint and Hessian work.
 It defaults to `false`: measured speed and Hessian-size improvements came with
 mixed dimensional results. Work budgets include quadratic update visits under
@@ -539,7 +547,7 @@ time budget can still prevent further reductions.
 | `final_parallel_scan` | `true` | Revisit parallel rows after final reductions if `rules.parallel_rows` is enabled. |
 | `substitution.max_fill` | `64` | Maximum new constraint and Hessian coefficients per substitution. Use `usize::MAX` to remove the cap. |
 | `substitution.allow_unit_doubleton_fill` | `true` | Exempt linear unit-slope doubletons that strictly reduce total constraint nonzeros from the fill cap. |
-| `substitution.allow_hessian_growth` | `false` | Permit a net increase in Hessian nonzeros within the fill cap. |
+| `substitution.allow_hessian_growth` | `false` | Allow standard equality and singleton substitutions to increase Hessian nonzeros within the fill cap. |
 | `equalities.relative_pivot` | `1.0` | Minimum coefficient magnitude divided by the row maximum; invalid values use 1.0. |
 | `equalities.max_pivot_attempts` | `1` | Maximum alternative transactions per row and pass; 0 disables them. |
 | `equalities.cost_aware` | `false` | Prefer estimated A and P work after free-variable status, instead of column length. |
@@ -613,9 +621,8 @@ let settings = Settings {
 Defaults enable LP folding, implied-free equality substitution, the certified
 unit-slope doubleton fill exception, and a final parallel-row scan. Implied-free
 substitution uses an equality to prove a pivot's bounds redundant before
-eliminating it, avoiding unnecessary retained bound rows. Defaults retain
-finite search budgets, numerical tolerances, progress policy, and the
-prohibition on Hessian growth. Every field remains configurable. Eligibility
+eliminating it, avoiding unnecessary retained bound rows. Search budgets,
+numerical tolerances, and the progress policy are configurable. Eligibility
 comes from matrix structure and transformation invariants, not model names.
 
 Folding avoids work once a refinement half-round proves the partition stable
@@ -709,12 +716,14 @@ restores eliminated variables, linear and bound multipliers, conic duals, and
 conic slacks. `Postsolve` exposes solution recovery, primal-ray recovery,
 infeasibility-certificate recovery, and warm-start reduction. Native dual signs
 satisfy `P x + c - Aᵀ y - z + Gᵀ w = 0`: linear and bound multipliers are positive
-on lower sides and negative on upper sides. Recovery does not clip values or
-adjust them for interiority. Forward warm starts can need solver refinement
-after redundant constraints are removed; they are not guaranteed to remain
-optimal or stationary.
+on lower sides and negative on upper sides. The optional `covering_columns`
+rule clips surviving variables to restore the upper bounds it removed.
+Recovery does not enforce strict interiority. After removing redundant
+constraints, a reduced warm start may no longer be optimal or stationary
+and may need refinement by the solver.
 
-For repeated recovery, create a `Postsolve::workspace()` once and call
+Recovery, warm-start reduction, and dual mapping panic on mismatched buffer
+lengths. For repeated recovery, create a `Postsolve::workspace()` once and call
 `recover_borrowed(point, &mut workspace)`. The returned `RecoveredSolution`
 borrows primal and bound-multiplier slices and exposes iterators over linear
 duals, conic duals, and conic slacks in their original block order. These use

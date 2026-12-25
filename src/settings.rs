@@ -127,7 +127,9 @@ pub struct SubstitutionSettings {
     /// Exempt linear unit-slope doubletons from the fill cap when they
     /// strictly reduce the total number of constraint coefficients.
     pub allow_unit_doubleton_fill: bool,
-    /// Permit a net increase in Hessian nonzeros within the fill cap.
+    /// Permit a net increase in Hessian nonzeros for standard equality and
+    /// singleton substitutions. Squared-norm epigraphs and the optional
+    /// quadratic residual rule have separate growth policies.
     pub allow_hessian_growth: bool,
 }
 
